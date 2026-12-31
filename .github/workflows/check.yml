@@ -35,7 +35,9 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
       # The tests do not need fast libraries, and those take most of the time to build.
-      - run: printf '[profile.dev.package."*"]\nopt-level = 0\n' >> ~/.cargo/config.toml
+      - run: |
+          mkdir -p ~/.cargo
+          printf '[profile.dev.package."*"]\nopt-level = 0\n' >> ~/.cargo/config.toml
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
         env:
