@@ -262,9 +262,25 @@ impl Workspace {
     /// Closes a tab, or only the terminal you use in it.
     pub fn close_tab(&mut self, index: usize, whole: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
-        let views: Vec<_> = if whole { tab.views().cloned().collect() } else { vec![tab.pane.view.clone()] };
-        let question =
-            if whole || tab.other.is_none() { "Close this tab?" } else { "Close this side of the tab?" };
+        if !whole && tab.other.is_some() {
+            return self.close_side(&tab.pane.view.clone(), window, cx);
+        }
+        let views = tab.views().cloned().collect();
+        self.close_views(views, "Close this tab?", window, cx);
+    }
+
+    /// Closes one of two sides. The other one gets the whole width again.
+    pub fn close_side(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_views(vec![view.clone()], "Close this side of the tab?", window, cx);
+    }
+
+    fn close_views(
+        &mut self,
+        views: Vec<Entity<TerminalView>>,
+        question: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let busy: Vec<_> =
             views.iter().filter_map(|view| Some((view.clone(), view.read(cx).job()?))).collect();
         let detail = match &busy[..] {

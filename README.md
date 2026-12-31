@@ -116,7 +116,8 @@ automatic one back. The picture shows what runs in it, such as Claude Code, Dock
 an orange dot means it has finished or wants you. Closing the last tab opens a new one.
 
 Split view puts a second terminal beside the first, in the same tab. Click the other side or press the
-same keys to go there, drag the line between them, and close one side as you would close a tab.
+same keys to go there, drag the line between them, and close a side with the × above it, or as
+you would close a tab.
 
 The next start has the same tabs again, with their names and folders. What ran in them is not started
 again, and neither are connections to servers. You can turn this off in the settings.

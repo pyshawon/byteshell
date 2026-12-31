@@ -374,7 +374,7 @@ impl Workspace {
 
     fn tab_menu(&mut self, at: Point<Pixels>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
-        let (view, is_split) = (tab.pane.view.clone(), tab.other.is_some());
+        let (view, is_split, at_right) = (tab.pane.view.clone(), tab.other.is_some(), tab.at_right);
         let keys = |mac, linux| if MAC { mac } else { linux };
         // The shortcuts in the menu are for the active tab.
         self.select(index, window, cx);
@@ -386,7 +386,7 @@ impl Workspace {
         let (rename, split, close) = (find(&view), find(&view), find(&view));
         let server = view.read(cx).server.clone();
         let another = find(&view);
-        let items = vec![
+        let mut items = vec![
             item("Rename", keys("⌘R", "Ctrl+Shift+R"), true, move |this, window, cx| {
                 if let Some(index) = rename(this) {
                     this.start_rename(index, window, cx);
@@ -409,18 +409,24 @@ impl Workspace {
                     this.split(window, cx);
                 }
             }),
-            // With two sides, the shortcut closes only one of them.
-            item(
-                "Close",
-                if is_split { "" } else { keys("⌘W", "Ctrl+Shift+W") },
-                true,
-                move |this, window, cx| {
-                    if let Some(index) = close(this) {
-                        this.close_tab(index, true, window, cx);
-                    }
-                },
-            ),
         ];
+        let close_keys = keys("⌘W", "Ctrl+Shift+W");
+        if is_split {
+            // The line in the sidebar may be about the other side, so this says which one it closes.
+            let name = if at_right { "Close the right side" } else { "Close the left side" };
+            items.push(item(name, close_keys, true, move |this, window, cx| {
+                if this.place_of(&view).is_some() {
+                    this.close_side(&view, window, cx);
+                }
+            }));
+        }
+        // With two sides, the shortcut closes only one of them.
+        let (name, close_keys) = if is_split { ("Close both", "") } else { ("Close", close_keys) };
+        items.push(item(name, close_keys, true, move |this, window, cx| {
+            if let Some(index) = close(this) {
+                this.close_tab(index, true, window, cx);
+            }
+        }));
         self.open_menu(at, items, cx);
     }
 
@@ -603,6 +609,55 @@ impl Workspace {
         }
     }
 
+    /// Above each of two sides: what it is, and the button that closes it.
+    fn side_top(
+        &self,
+        index: usize,
+        view: &Entity<TerminalView>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.global::<Look>().theme;
+        let (ink, dim) = (hsla(theme.ink), hsla(theme.dim));
+        let is_front = self.active_view() == Some(view);
+        let (closed, brought) = (view.clone(), view.clone());
+        div()
+            .id(("side", index))
+            .flex_none()
+            .h(px(26.))
+            .mb(px(4.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(if is_front { ink } else { dim })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.bring_front(&brought, window, cx);
+                    this.focus_terminal(window, cx);
+                }),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(side_name(view.read(cx))))
+            .child(
+                div()
+                    .id("close-side")
+                    .flex_none()
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(ink.opacity(0.1)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_side(&closed, window, cx);
+                    }))
+                    .child(icon(icons::CLOSE, px(14.), dim)),
+            )
+    }
+
     /// The terminals of the active tab.
     fn terminals(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.global::<Look>().theme;
@@ -618,6 +673,8 @@ impl Workspace {
                 .relative()
                 .h_full()
                 .min_w_0()
+                .flex()
+                .flex_col()
                 .map(|pane| match (is_split, index) {
                     (true, 0) => pane.flex_none().w(gpui::relative(share)),
                     _ => pane.flex_1(),
@@ -625,7 +682,7 @@ impl Workspace {
                 .when(index > 0, |pane| pane.border_l_1().border_color(hsla(theme.line)))
                 .pl(px(20.))
                 .pr(px(4.))
-                .pt(px(10.))
+                .pt(px(if is_split { 4. } else { 10. }))
                 .pb(px(8.))
                 .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(side))
                 .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(side))
@@ -643,10 +700,13 @@ impl Workspace {
                     let paths: Vec<_> = paths.map(|path| path.to_string_lossy().into()).collect();
                     this.type_paths(&paths, window, cx);
                 }))
+                .when(is_split, |pane| pane.child(self.side_top(index, &view, cx)))
                 // The other one steps back a little, so you see where you type.
                 .child(
                     div()
-                        .size_full()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .when(front.as_ref() != Some(&view), |view| view.opacity(0.6))
                         .child(view),
                 )
@@ -843,7 +903,7 @@ impl Workspace {
                 None => {
                     let path = info.folder.as_deref().map(process::short_path).unwrap_or_default();
                     header.child(div().flex_1().min_w_0().truncate().child(path)).children(info.branch.map(
-                        |branch| div().min_w_0().max_w(px(280.)).truncate().child(format!("⎇ {branch}")),
+                        |branch| div().min_w_0().truncate().child(format!("⎇ {}", shorten(&branch, 24))),
                     ))
                 }
             })
@@ -962,6 +1022,23 @@ fn frame(theme: Theme) -> impl IntoElement {
         .child(edge(ResizeEdge::BottomRight, down).bottom_0().right_0().size(corner))
         .child(edge(ResizeEdge::TopRight, up).top_0().right_0().size(corner))
         .child(edge(ResizeEdge::BottomLeft, up).bottom_0().left_0().size(corner))
+}
+
+/// At most this many letters, with dots for the rest.
+fn shorten(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+/// What one of two sides is. The name of the tab would be the same for both.
+fn side_name(view: &TerminalView) -> String {
+    let folder = || view.info.folder.as_deref().map(process::short_path).unwrap_or_default();
+    match &view.server {
+        Some(server) => server.name.clone(),
+        None => view.info.program.clone().unwrap_or_else(folder),
+    }
 }
 
 /// A tab's name and the smaller line under it.
@@ -1390,4 +1467,16 @@ fn main() {
             open_window(saved.place, screen, Some(saved), cx);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_names_end_in_dots() {
+        assert_eq!(shorten("CE-1514-dark-web-rebuild", 24), "CE-1514-dark-web-rebuild");
+        assert_eq!(shorten("CE-1514-dark-web-rebuilds", 24), "CE-1514-dark-web-rebuild…");
+        assert_eq!(shorten("größe", 3), "grö…");
+    }
 }
