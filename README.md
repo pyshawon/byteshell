@@ -37,29 +37,23 @@ cd byteshell
 ./install-linux.sh
 ```
 
-A normal desktop has all it needs. If it does not start, on Debian and Ubuntu run
-`sudo apt install libxkbcommon-x11-0 mesa-vulkan-drivers`. Saved server passwords need a password
-store, such as GNOME Keyring or KWallet.
+A normal desktop has all it needs. If something is missing on Debian, Ubuntu or Fedora, the installer
+shows the command that adds it and asks before running it; only that part uses `sudo`. Saved server
+passwords need a password store, such as GNOME Keyring or KWallet.
 
 To check a download, compare `shasum -a 256 <file>` with `SHA256SUMS` on the same page.
 
 ### Build it yourself
-
-You need [Rust](https://rustup.rs). The right version is fetched by itself.
 
 ```
 git clone https://github.com/pyshawon/byteshell
 cd byteshell
 ```
 
-- **Mac:** needs Apple's command line tools (`xcode-select --install`). Run `./bundle-mac.sh`,
-  then drag `dist/Byteshell.app` to Applications.
-- **Linux:** needs a C compiler and a few libraries, then run `./install-linux.sh`. On Debian and Ubuntu:
-
-  ```
-  sudo apt install build-essential pkg-config libfontconfig-dev libxkbcommon-x11-dev libwayland-dev
-  ```
-
+- **Mac:** needs [Rust](https://rustup.rs) and Apple's command line tools (`xcode-select --install`).
+  Run `./bundle-mac.sh`, then drag `dist/Byteshell.app` to Applications.
+- **Linux:** run `./install-linux.sh`. On Debian, Ubuntu and Fedora it offers to add what is missing,
+  Rust too. It shows each command and asks first.
 - **Only the program**, without an icon or a menu entry: `cargo build --release`, then run
   `target/release/byteshell`.
 
