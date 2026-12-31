@@ -399,7 +399,7 @@ impl Workspace {
                 None => item("New tab in this folder", "", true, move |this, window, cx| {
                     if let Some(index) = another(this) {
                         this.select(index, window, cx);
-                        this.add_tab(window, cx);
+                        this.add_tab_here(window, cx);
                     }
                 }),
             },

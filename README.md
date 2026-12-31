@@ -110,7 +110,8 @@ app first.
 | Settings | Cmd+, | Ctrl+, |
 | Find a server and connect | Cmd+P | Ctrl+Shift+P |
 
-A new tab is called "New terminal" until you go to a folder or run something, and then it is named
+A new tab opens in your home folder; to get one in the folder of another tab, right-click that tab. It is
+called "New terminal" until you go to a folder or run something, and then it is named
 after that. A tab you rename keeps its name until it closes; rename it to nothing to get the
 automatic one back. The picture shows what runs in it, such as Claude Code, Docker or a server, and
 an orange dot means it has finished or wants you. Closing the last tab opens a new one.

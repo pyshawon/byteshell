@@ -77,13 +77,20 @@ impl Workspace {
         self.tabs.iter().position(|tab| tab.has(view))
     }
 
-    /// The folder and size that a new terminal starts with.
+    /// The folder and size of the active terminal, for another one like it.
     fn like_active(&self, cx: &App) -> (Option<PathBuf>, Size) {
         let view = self.active_view().map(|view| view.read(cx));
         view.map(|view| (view.info.folder.clone(), view.size())).unwrap_or_default()
     }
 
+    /// Opens a tab in your home folder.
     pub fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, size) = self.like_active(cx);
+        self.insert(TerminalView::start(None, size, cx), None, true, window, cx);
+    }
+
+    /// Opens a tab in the folder of the active one.
+    pub fn add_tab_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (folder, size) = self.like_active(cx);
         self.insert(TerminalView::start(folder, size, cx), None, true, window, cx);
     }
