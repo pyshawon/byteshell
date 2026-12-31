@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use futures::channel::oneshot;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Global, Task, Window, div, px};
+use gpui::{AnyElement, App, Context, Global, Task, Window, div};
 
 use crate::saved::{self, SavedWindow};
 use crate::servers;
 use crate::settings::button;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 use crate::{MAC, Workspace};
 
@@ -397,7 +397,7 @@ impl Workspace {
                 .gap_2()
                 .rounded_lg()
                 .bg(hsla(theme.active))
-                .text_size(px(13.))
+                .text_size(ui(13.))
                 .child(div().min_w_0().child(text))
                 .when(!buttons.is_empty(), |note| {
                     note.child(div().flex().flex_wrap().gap_2().children(buttons))
@@ -437,7 +437,7 @@ impl Workspace {
             .items_center()
             .justify_end()
             .gap_3()
-            .child(div().min_w_0().text_size(px(12.)).text_color(hsla(theme.dim)).child(note))
+            .child(div().min_w_0().text_size(ui(12.)).text_color(hsla(theme.dim)).child(note))
             .children(action.map(|action| action.flex_none()))
             .into_any_element()
     }

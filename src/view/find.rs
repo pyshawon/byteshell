@@ -8,12 +8,12 @@ use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div, px};
+use gpui::{App, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div};
 
 use super::{Look, TerminalView};
 use crate::field::{FieldEvent, TextField};
 use crate::icons::{self, icon};
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 
 pub struct Find {
     field: Entity<TextField>,
@@ -173,19 +173,19 @@ impl TerminalView {
             div()
                 .id(id)
                 .flex_none()
-                .p(px(4.))
+                .p(ui(4.))
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |style| style.bg(active))
-                .child(icon(picture, px(15.), dim))
+                .child(icon(picture, ui(15.), dim))
         };
         let nothing = find.search.is_some() && !find.is_found;
         Some(
-            div().id("find").absolute().top_0().right(px(20.)).left_0().flex().justify_end().child(
+            div().id("find").absolute().top_0().right(ui(20.)).left_0().flex().justify_end().child(
                 div()
                     .occlude()
                     .cursor_default()
-                    .w(px(330.))
+                    .w(ui(330.))
                     .max_w_full()
                     .pl_3()
                     .pr_1()
@@ -202,7 +202,7 @@ impl TerminalView {
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(div().flex_1().min_w_0().mr_1().child(find.field.clone()))
                     .when(nothing, |bar| {
-                        let note = div().flex_none().text_size(px(12.)).text_color(hsla(theme.wait));
+                        let note = div().flex_none().text_size(ui(12.)).text_color(hsla(theme.wait));
                         bar.child(note.child("Not found"))
                     })
                     .child(

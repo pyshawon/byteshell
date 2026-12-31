@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::icons::{self, icon};
 use crate::servers::literal;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::{Look, TerminalView};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +61,7 @@ impl Render for Dragged {
                 .border_color(hsla(theme.accent))
                 .bg(hsla(theme.side))
                 .text_color(hsla(theme.ink))
-                .text_size(px(13.))
+                .text_size(ui(13.))
                 .child(self.name.clone()),
         )
     }
@@ -476,7 +476,7 @@ impl Files {
             div()
                 .id(index)
                 .w_full()
-                .h(px(28.))
+                .h(ui(28.))
                 .px_2()
                 .flex()
                 .items_center()
@@ -499,10 +499,10 @@ impl Files {
                     }),
                 )
                 .on_drag(dragged, |file, at, _, cx| cx.new(|_| Dragged { name: file.name.clone(), at }))
-                .child(icon(picture, px(16.), color))
+                .child(icon(picture, ui(16.), color))
                 .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
                 .when(entry.what == What::File, |row| {
-                    row.child(div().text_size(px(12.)).text_color(dim).child(size(entry.size)))
+                    row.child(div().text_size(ui(12.)).text_color(dim).child(size(entry.size)))
                 })
         };
         let shown = self.entries.iter().enumerate().skip(range.start).take(range.len());
@@ -518,20 +518,20 @@ impl Render for Files {
             div()
                 .id(id)
                 .flex_none()
-                .size(px(26.))
+                .size(ui(26.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |style| style.bg(active))
-                .child(icon(picture, px(16.), dim))
+                .child(icon(picture, ui(16.), dim))
         };
         let wide = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
                 .flex_1()
-                .h(px(30.))
+                .h(ui(30.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -581,7 +581,7 @@ impl Render for Files {
             .child(
                 div()
                     .flex_none()
-                    .h(px(38.))
+                    .h(ui(38.))
                     .px_2()
                     .flex()
                     .items_center()
@@ -610,7 +610,7 @@ impl Render for Files {
                     .gap_2()
                     .border_t_1()
                     .border_color(line)
-                    .child(div().text_size(px(12.)).line_height(px(16.)).text_color(dim).child(status))
+                    .child(div().text_size(ui(12.)).line_height(ui(16.)).text_color(dim).child(status))
                     .child(div().flex().gap_2().children(buttons)),
             )
     }

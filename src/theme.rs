@@ -2,9 +2,11 @@
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
-use gpui::{Hsla, Rgba};
+use gpui::{App, Hsla, Rems, Rgba, Window, px, rems};
 
+use crate::config::Config;
 use crate::servers::Kind;
+use crate::view::Look;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -178,6 +180,17 @@ impl Theme {
             _ => self.ink,
         }
     }
+}
+
+/// A length outside the terminal, as it is with the usual size of the menus.
+pub const fn ui(length: f32) -> Rems {
+    rems(length / 16.)
+}
+
+/// Makes all [`ui`] lengths fit the size of the menus that you chose.
+pub fn set_menu_size(window: &mut Window, cx: &App) {
+    let config = &cx.global::<Look>().config;
+    window.set_rem_size(px(16. * config.menu_size / Config::default().menu_size));
 }
 
 #[cfg(test)]

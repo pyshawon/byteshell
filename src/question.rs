@@ -3,11 +3,11 @@
 use gpui::prelude::*;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton, PromptHandle,
-    PromptLevel, PromptResponse, RenderablePromptHandle, Window, div, px,
+    PromptLevel, PromptResponse, RenderablePromptHandle, Window, div,
 };
 
 use crate::settings::button;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 
 pub struct Question {
@@ -80,11 +80,11 @@ impl Render for Question {
             .bg(gpui::black().opacity(0.35))
             .text_color(hsla(theme.ink))
             .font_family(".SystemUIFont")
-            .text_size(px(14.))
-            .line_height(px(19.))
+            .text_size(ui(14.))
+            .line_height(ui(19.))
             .child(
                 div()
-                    .w(px(400.))
+                    .w(ui(400.))
                     .max_w_full()
                     .max_h_full()
                     .p_5()
@@ -108,7 +108,7 @@ impl Render for Question {
                                 div().flex_none().font_weight(FontWeight::SEMIBOLD).child(self.text.clone()),
                             )
                             .children(self.detail.clone().map(|detail| {
-                                div().flex_none().text_size(px(13.)).text_color(hsla(theme.dim)).child(detail)
+                                div().flex_none().text_size(ui(13.)).text_color(hsla(theme.dim)).child(detail)
                             })),
                     )
                     // The first answer is on the right, where the other boxes of the app have it.

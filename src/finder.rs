@@ -1,11 +1,11 @@
 //! Type part of a server's name to connect to it.
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, KeyDownEvent, Subscription, Window, div, px};
+use gpui::{Context, Entity, EventEmitter, KeyDownEvent, Subscription, Window, div};
 
 use crate::field::{FieldEvent, TextField};
 use crate::servers::Server;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 
 pub enum FinderEvent {
@@ -72,7 +72,7 @@ impl Render for Finder {
             let picked = server.clone();
             div()
                 .id(index)
-                .h(px(38.))
+                .h(ui(38.))
                 .px_3()
                 .flex()
                 .items_center()
@@ -82,13 +82,13 @@ impl Render for Finder {
                 .hover(move |style| style.bg(active))
                 .when(index == self.chosen, |row| row.bg(active))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(FinderEvent::Picked(picked.clone()))))
-                .child(div().flex_none().size(px(8.)).rounded(px(2.)).bg(hsla(theme.kind(server.kind))))
+                .child(div().flex_none().size(ui(8.)).rounded(ui(2.)).bg(hsla(theme.kind(server.kind))))
                 .child(div().flex_1().min_w_0().truncate().child(server.name.clone()))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(ui(12.))
                         .text_color(hsla(theme.dim))
                         .child(server.address()),
                 )
@@ -97,7 +97,7 @@ impl Render for Finder {
             .id("finder")
             .on_key_down(cx.listener(Self::on_key))
             .occlude()
-            .w(px(480.))
+            .w(ui(480.))
             .max_w_full()
             .p_2()
             .flex()

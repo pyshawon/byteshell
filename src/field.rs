@@ -9,7 +9,7 @@ use gpui::{
     Pixels, Point, UTF16Selection, Window, canvas, div, px,
 };
 
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 use crate::{Clear, Copy, Paste};
 
@@ -156,7 +156,7 @@ impl Render for TextField {
             .cursor_text()
             .child(div().flex_none().when(self.selected, |text| text.bg(hsla(theme.selection))).child(text))
             .child(
-                div().flex_none().w(px(1.5)).h(px(19.)).when(focused, |caret| caret.bg(hsla(theme.accent))),
+                div().flex_none().w(px(1.5)).h(ui(19.)).when(focused, |caret| caret.bg(hsla(theme.accent))),
             )
             .children(hint)
             // Takes the room left over, which keeps a short text at the left.

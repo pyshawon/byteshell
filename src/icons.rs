@@ -1,7 +1,7 @@
 //! Small one-colour pictures, drawn for this app. The ones for programs only hint at their logos.
 
 use gpui::prelude::*;
-use gpui::{Hsla, Pixels, Svg, svg};
+use gpui::{Hsla, Rems, Svg, svg};
 
 use crate::theme::{Theme, hsla};
 
@@ -79,7 +79,7 @@ const CODE: &str = lines!(r#"<path d="M8 6.500L2.800 12 8 17.500M16 6.500l5.200 
 const CHART: &str = lines!(r#"<path d="M3 12.500h4l2.500-7 5 13 2.500-6h4"/>"#);
 const RUNNING: &str = lines!(r#"<path d="M8 5.500l10 6.500-10 6.500z"/>"#);
 
-pub fn icon(picture: &'static str, size: Pixels, color: Hsla) -> Svg {
+pub fn icon(picture: &'static str, size: Rems, color: Hsla) -> Svg {
     svg().data(picture.as_bytes()).flex_none().size(size).text_color(color)
 }
 

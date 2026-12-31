@@ -172,6 +172,13 @@ pub struct TerminalView {
     _events: Task<()>,
 }
 
+impl Pinned {
+    /// Whether all of them can be seen on a screen of so many `lines`, moved down by `shown` lines.
+    fn is_in_view(self, shown: usize, lines: usize) -> bool {
+        self.top + self.rows + shown <= lines
+    }
+}
+
 impl Layout {
     /// Where the pinned rows begin.
     fn pinned_top(&self, pinned: Pinned) -> Pixels {
@@ -498,7 +505,7 @@ impl TerminalView {
         if std::mem::take(&mut self.waiting) {
             cx.emit(TabEvent::Changed);
         }
-        if run || self.pinned(cx).is_none() {
+        if run || self.kept(cx).is_none() {
             self.jump_to_bottom(cx);
         }
         cx.notify();
@@ -918,12 +925,39 @@ impl TerminalView {
         self.offset > px(0.) || self.session.screen.lock().grid().display_offset() > 0
     }
 
-    /// The rows to keep in view, if there are any and you have scrolled away from them.
+    /// The rows to keep in view, if there are any.
+    fn kept(&self, cx: &App) -> Option<Pinned> {
+        let is_on = cx.global::<Look>().config.pin_input && !self.lost;
+        is_on.then(|| typing_rows(&self.session.screen.lock())).flatten()
+    }
+
+    /// The same if you have scrolled away from them. Before that you would see them twice.
     fn pinned(&self, cx: &App) -> Option<Pinned> {
-        if self.lost || !cx.global::<Look>().config.pin_input || !self.is_scrolled() {
+        if !self.is_scrolled() {
             return None;
         }
-        typing_rows(&self.session.screen.lock())
+        let kept = self.kept(cx)?;
+        let screen = self.session.screen.lock();
+        // Between two lines, a part of one is cut off.
+        let shown = screen.grid().display_offset() + (self.offset > px(0.)) as usize;
+        (!kept.is_in_view(shown, screen.screen_lines())).then_some(kept)
+    }
+
+    /// How many rows at the bottom the button that jumps there must stay above, so that it does not
+    /// cover what you type.
+    fn rows_below(&self, cx: &App) -> usize {
+        if !self.is_scrolled() {
+            return 0;
+        }
+        if let Some(pinned) = self.pinned(cx) {
+            return pinned.rows + 1;
+        }
+        let Some(kept) = self.kept(cx) else { return 0 };
+        let screen = self.session.screen.lock();
+        let from_top = kept.top + screen.grid().display_offset();
+        let below = screen.screen_lines().saturating_sub(from_top);
+        // The button is about three rows high with the space around it.
+        if below <= kept.rows + 3 { below + 1 } else { 0 }
     }
 
     /// Moves the view back in history by `distance`, or forward if it is negative.
@@ -1266,12 +1300,17 @@ impl EntityInputHandler for TerminalView {
     ) -> Option<Bounds<Pixels>> {
         // Where the system shows its list of suggestions.
         let layout = self.layout?;
-        let cursor = self.session.screen.lock().grid().cursor.point;
+        let (cursor, shown) = {
+            let screen = self.session.screen.lock();
+            (screen.grid().cursor.point, screen.grid().display_offset())
+        };
         let row = cursor.line.0 as f32;
         let y = match layout.pinned {
             Some(pinned) => layout.pinned_top(pinned) + layout.cell.height * (row - pinned.top as f32),
-            None => layout.bounds.top() + layout.cell.height * row,
+            None => layout.bounds.top() + layout.cell.height * (row + shown as f32) + self.offset,
         };
+        // You may have scrolled away from it.
+        let y = y.min(layout.bounds.bottom() - layout.cell.height).max(layout.bounds.top());
         let x = layout.bounds.left() + layout.cell.width * cursor.column.0 as f32;
         Some(Bounds::new(point(x, y), layout.cell))
     }
@@ -1290,8 +1329,7 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.check_link();
         let theme = cx.global::<Look>().theme;
-        let pinned = self.pinned(cx).zip(self.layout);
-        let pinned = pinned.map(|(pinned, layout)| layout.cell.height * (pinned.rows + 1) as f32);
+        let covered = self.layout.map(|layout| layout.cell.height * self.rows_below(cx) as f32);
         let on_bar = self.over_bar || self.dragging_bar.is_some();
         div()
             .relative()
@@ -1344,7 +1382,7 @@ impl Render for TerminalView {
                         .id("to-bottom")
                         .absolute()
                         .right(px(24.))
-                        .bottom(px(16.) + pinned.unwrap_or_default())
+                        .bottom(px(16.) + covered.unwrap_or_default())
                         .px_3()
                         .py_1p5()
                         .rounded_lg()
@@ -1884,6 +1922,13 @@ mod tests {
     fn spinners_in_titles() {
         assert!(is_busy("◐ Say hi") && is_busy("◑ Claude Code") && is_busy("⠹ codex"));
         assert!(!is_busy("✳ Say hi") && !is_busy("~/code") && !is_busy(""));
+    }
+
+    #[test]
+    fn pins_only_what_is_out_of_view() {
+        let box_at_the_top = Pinned { top: 2, rows: 4, has_line: true };
+        assert!(box_at_the_top.is_in_view(0, 12) && box_at_the_top.is_in_view(6, 12));
+        assert!(!box_at_the_top.is_in_view(7, 12));
     }
 
     #[test]

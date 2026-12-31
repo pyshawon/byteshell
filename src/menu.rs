@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{Context, Pixels, Point, Window, anchored, div, px};
 
 use crate::Workspace;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -46,14 +46,14 @@ impl Workspace {
             let run = item.run.clone();
             div()
                 .id(("item", index))
-                .h(px(28.))
+                .h(ui(28.))
                 .px_3()
                 .flex()
                 .items_center()
                 .gap_6()
                 .rounded_md()
                 .child(div().flex_1().child(item.label))
-                .child(div().text_size(px(12.)).text_color(dim).child(item.keys))
+                .child(div().text_size(ui(12.)).text_color(dim).child(item.keys))
                 .map(|row| {
                     if !item.enabled {
                         return row.text_color(dim).opacity(0.6);
@@ -69,7 +69,7 @@ impl Workspace {
         });
         let list = div()
             .occlude()
-            .min_w(px(190.))
+            .min_w(ui(190.))
             .p_1()
             .flex()
             .flex_col()

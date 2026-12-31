@@ -33,8 +33,8 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClickEvent, Context, CursorStyle, Decorations, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, KeyBinding, KeyDownEvent, MenuItem, MouseButton, MouseDownEvent, Pixels,
-    PlatformDisplay, PlatformInput, Point, PromptLevel, QuitMode, ResizeEdge, Subscription, TitlebarOptions,
-    Window, WindowAppearance, WindowBounds, WindowOptions, actions, div, point, px, size,
+    PlatformDisplay, PlatformInput, Point, PromptLevel, QuitMode, Rems, ResizeEdge, Subscription,
+    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions, actions, div, point, px, size,
 };
 
 use config::{Config, ThemeChoice};
@@ -48,7 +48,7 @@ use server_form::ServerForm;
 use servers::{Kind, Server};
 use settings::Page;
 use tabs::Tab;
-use theme::{GRAPHITE, PAPER, Theme, hsla};
+use theme::{GRAPHITE, PAPER, Theme, hsla, set_menu_size, ui};
 use view::{Look, TerminalView};
 
 actions!(
@@ -80,7 +80,7 @@ actions!(
 
 const MAC: bool = cfg!(target_os = "macos");
 
-const HEADER: Pixels = px(44.);
+const HEADER: Rems = ui(44.);
 
 struct Rename {
     tab: Entity<TerminalView>,
@@ -443,12 +443,12 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.fold(window, cx)))
             .child(
                 div()
-                    .w(px(15.))
-                    .h(px(12.))
+                    .w(ui(15.))
+                    .h(ui(12.))
                     .border_1()
                     .border_color(dim)
                     .rounded_sm()
-                    .child(div().w(px(4.)).h_full().border_r_1().border_color(dim)),
+                    .child(div().w(ui(4.)).h_full().border_r_1().border_color(dim)),
             );
 
         let tabs: Vec<_> = (0..self.tabs.len()).map(|index| self.tab(index, cx).into_any_element()).collect();
@@ -461,9 +461,9 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px(px(10.))
-            .pb(px(10.))
+            .gap(ui(2.))
+            .px(ui(10.))
+            .pb(ui(10.))
             .bg(hsla(theme.side))
             .border_r_1()
             .border_color(hsla(theme.line))
@@ -487,7 +487,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(ui(2.))
                     .children(tabs),
             )
             .children(if self.folded { None } else { self.update_note(cx) })
@@ -514,14 +514,14 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(5.))
-            .h(px(28.))
+            .gap(ui(5.))
+            .h(ui(28.))
             .px_2()
             .rounded_md()
             .text_color(dim)
             .cursor_pointer()
             .hover(move |style| style.bg(active).text_color(ink))
-            .child(icon(icons::PLUS, px(15.), dim))
+            .child(icon(icons::PLUS, ui(15.), dim))
             .when(!self.folded, |new| new.child("New"))
             .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx)));
         div()
@@ -536,7 +536,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(ui(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(dim)
                         .child("Terminals"),
@@ -623,12 +623,12 @@ impl Workspace {
         div()
             .id(("side", index))
             .flex_none()
-            .h(px(26.))
-            .mb(px(4.))
+            .h(ui(26.))
+            .mb(ui(4.))
             .flex()
             .items_center()
             .gap_2()
-            .text_size(px(12.))
+            .text_size(ui(12.))
             .text_color(if is_front { ink } else { dim })
             .on_mouse_down(
                 MouseButton::Left,
@@ -642,7 +642,7 @@ impl Workspace {
                 div()
                     .id("close-side")
                     .flex_none()
-                    .size(px(24.))
+                    .size(ui(24.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -654,7 +654,7 @@ impl Workspace {
                         cx.stop_propagation();
                         this.close_side(&closed, window, cx);
                     }))
-                    .child(icon(icons::CLOSE, px(14.), dim)),
+                    .child(icon(icons::CLOSE, ui(14.), dim)),
             )
     }
 
@@ -740,18 +740,21 @@ impl Workspace {
         div()
             .id(id)
             .flex_none()
+            .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(11.))
-            .h(px(36.))
+            .gap(ui(11.))
+            .h(ui(36.))
             .px_3()
             .rounded_lg()
             .text_color(dim)
             .cursor_pointer()
             .hover(move |style| style.bg(active))
-            .child(icon(picture, px(17.), dim))
+            .child(icon(picture, ui(17.), dim))
             .when(!self.folded, |button| {
-                button.child(div().flex_1().child(label)).child(div().text_size(px(12.)).child(keys))
+                button
+                    .child(div().flex_grow(1.).flex_shrink_0().child(label))
+                    .child(div().text_size(ui(12.)).child(keys))
             })
     }
 
@@ -783,8 +786,8 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(11.))
-            .h(px(48.))
+            .gap(ui(11.))
+            .h(ui(48.))
             .pl_3()
             .pr_1()
             .rounded_lg()
@@ -804,16 +807,16 @@ impl Workspace {
                     this.tab_menu(event.position, index, window, cx);
                 }),
             )
-            .child(div().relative().flex_none().child(icon(picture, px(18.), color)).when(
+            .child(div().relative().flex_none().child(icon(picture, ui(18.), color)).when(
                 waiting,
                 |picture| {
                     // A dot at its corner: it has finished, or wants you.
                     picture.child(
                         div()
                             .absolute()
-                            .top(px(-3.))
-                            .right(px(-3.))
-                            .size(px(9.))
+                            .top(ui(-3.))
+                            .right(ui(-3.))
+                            .size(ui(9.))
                             .rounded_full()
                             .border_1()
                             .border_color(hsla(if is_active { theme.active } else { theme.side }))
@@ -841,7 +844,7 @@ impl Workspace {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(ui(12.))
                                 .text_color(if waiting { wait } else { dim })
                                 .child(detail),
                         ),
@@ -850,7 +853,7 @@ impl Workspace {
                     div()
                         .id("close")
                         .flex_none()
-                        .size(px(28.))
+                        .size(ui(28.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -863,7 +866,7 @@ impl Workspace {
                             cx.stop_propagation();
                             this.close_tab(index, true, window, cx);
                         }))
-                        .child(icon(icons::CLOSE, px(15.), dim)),
+                        .child(icon(icons::CLOSE, ui(15.), dim)),
                 )
             })
     }
@@ -884,8 +887,8 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .pl(px(20.))
-            .pr(px(12.))
+            .pl(ui(20.))
+            .pr(ui(12.))
             .flex()
             .items_center()
             .gap_3()
@@ -896,7 +899,7 @@ impl Workspace {
                     header
                         .when(server.kind != Kind::Unmarked, |header| {
                             let tag = div().flex_none().px_2().rounded_md().border_1().border_color(color);
-                            header.child(tag.text_color(color).text_size(px(12.)).child(server.kind.name()))
+                            header.child(tag.text_color(color).text_size(ui(12.)).child(server.kind.name()))
                         })
                         .child(div().flex_1().min_w_0().truncate().child(server.address()))
                 }
@@ -914,7 +917,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .text_color(ink)
-                    .child(icon(icons::SPLIT, px(15.), dim))
+                    .child(icon(icons::SPLIT, ui(15.), dim))
                     .child("Split")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -930,7 +933,7 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .text_color(ink)
-                    .child(icon(icons::FOLDER, px(15.), dim))
+                    .child(icon(icons::FOLDER, ui(15.), dim))
                     .child("Files")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -944,7 +947,7 @@ impl Workspace {
             .h(HEADER)
             .flex()
             .items_center()
-            .text_size(px(13.))
+            .text_size(ui(13.))
             .text_color(dim)
             .bg(hsla(theme.side))
             .border_b_1()
@@ -963,18 +966,18 @@ impl Workspace {
         let button = |id, picture| {
             div()
                 .id(id)
-                .p(px(5.))
+                .p(ui(5.))
                 .rounded_md()
                 .cursor_pointer()
                 .hover(move |style| style.bg(active))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(icon(picture, px(18.), dim))
+                .child(icon(picture, ui(18.), dim))
         };
         div()
             .flex_none()
-            .pr(px(12.))
+            .pr(ui(12.))
             .flex()
-            .gap(px(2.))
+            .gap(ui(2.))
             .when(can.minimize, |buttons| {
                 let minimize = button("minimize", icons::MINIMIZE);
                 buttons.child(minimize.on_click(|_, window, _| window.minimize_window()))
@@ -1104,6 +1107,7 @@ fn wake_pointer(event: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        set_menu_size(window, cx);
         let theme = cx.global::<Look>().theme;
         let title = self.active_view().map(|view| describe(view.read(cx)).0).unwrap_or_default();
         if title != self.title {
@@ -1123,8 +1127,8 @@ impl Render for Workspace {
             .bg(hsla(theme.bg))
             .text_color(hsla(theme.ink))
             .font_family(".SystemUIFont")
-            .text_size(px(14.))
-            .line_height(px(19.))
+            .text_size(ui(14.))
+            .line_height(ui(19.))
             // Otherwise a click beside the terminal would take the keyboard from it.
             .when(self.tabs.is_empty(), |root| root.track_focus(&self.focus))
             .capture_key_down(cx.listener(Self::on_key))
@@ -1390,7 +1394,7 @@ fn open_window(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: screen,
-        window_min_size: Some(size(px(480.), px(280.))),
+        window_min_size: Some(size(px(520.), px(280.))),
         titlebar: Some(TitlebarOptions {
             title: Some("Byteshell".into()),
             appears_transparent: true,

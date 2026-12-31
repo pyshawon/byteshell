@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths, FontWeight, MouseButton,
-    MouseDownEvent, Task, Window, div, px,
+    MouseDownEvent, Task, Window, div,
 };
 
 use crate::files::{Files, FilesEvent};
@@ -15,7 +15,7 @@ use crate::menu::item;
 use crate::server_form::{FormEvent, ServerForm};
 use crate::servers::{self, Login, Server};
 use crate::tabs::Tab;
-use crate::theme::{Theme, hsla};
+use crate::theme::{Theme, hsla, ui};
 use crate::view::{Look, TerminalView};
 use crate::{MAC, Workspace, workspaces};
 
@@ -26,12 +26,12 @@ fn badge(count: usize, theme: Theme) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .h(px(18.))
-        .min_w(px(18.))
-        .px(px(5.))
+        .h(ui(18.))
+        .min_w(ui(18.))
+        .px(ui(5.))
         .rounded_full()
         .bg(hsla(theme.ink).opacity(0.12))
-        .text_size(px(11.))
+        .text_size(ui(11.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(count.to_string())
 }
@@ -454,7 +454,7 @@ impl Workspace {
                 .occlude()
                 .flex()
                 .justify_center()
-                .map(|area| if high { area.items_start().pt(px(90.)) } else { area.items_center() })
+                .map(|area| if high { area.items_start().pt(ui(90.)) } else { area.items_center() })
                 .bg(gpui::black().opacity(0.35))
                 // A click beside the form does not throw away what you typed in it.
                 .when(high, |area| {
@@ -474,25 +474,25 @@ impl Workspace {
         let top = div()
             .id("servers")
             .flex_none()
-            .h(px(36.))
+            .h(ui(36.))
             .px_3()
             .flex()
             .items_center()
-            .gap(px(11.))
+            .gap(ui(11.))
             .rounded_lg()
             .text_color(dim)
             .cursor_pointer()
             .hover(move |style| style.bg(active))
-            .child(icon(icons::SERVER, px(17.), dim))
+            .child(icon(icons::SERVER, ui(17.), dim))
             .when(!folded, |top| {
                 top.child(div().flex_1().child("Servers"))
                     .when(count > 0, |top| top.child(badge(count, theme)))
-                    .child(icon(if open { icons::OPENED } else { icons::CLOSED }, px(15.), dim))
+                    .child(icon(if open { icons::OPENED } else { icons::CLOSED }, ui(15.), dim))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.change("show_servers", if open { "false" } else { "true" }, window, cx);
             }));
-        let block = div().flex_none().pt_2().flex().flex_col().gap(px(2.)).child(top);
+        let block = div().flex_none().pt_2().flex().flex_col().gap(ui(2.)).child(top);
         if !open {
             return block;
         }
@@ -503,12 +503,12 @@ impl Workspace {
                 .id(("server", index))
                 .group("server")
                 .flex_none()
-                .h(px(32.))
-                .pl(px(16.))
+                .h(ui(32.))
+                .pl(ui(16.))
                 .pr_1()
                 .flex()
                 .items_center()
-                .gap(px(15.))
+                .gap(ui(15.))
                 .rounded_lg()
                 .cursor_pointer()
                 .hover(move |style| style.bg(active))
@@ -533,7 +533,7 @@ impl Workspace {
                         this.open_menu(event.position, items, cx);
                     }),
                 )
-                .child(div().flex_none().size(px(8.)).rounded(px(2.)).bg(hsla(theme.kind(server.kind))))
+                .child(div().flex_none().size(ui(8.)).rounded(ui(2.)).bg(hsla(theme.kind(server.kind))))
                 .map(|row| {
                     if folded {
                         return row.child(div().font_weight(FontWeight::SEMIBOLD).child(initial));
@@ -541,7 +541,7 @@ impl Workspace {
                     let edit = div()
                         .id("edit")
                         .flex_none()
-                        .size(px(26.))
+                        .size(ui(26.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -564,7 +564,7 @@ impl Workspace {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(ui(2.))
             .children(rows);
         let add = self
             .side_button("add-server", icons::PLUS, "Add server", if MAC { "⌘P finds" } else { "" }, cx)

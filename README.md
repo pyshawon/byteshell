@@ -199,6 +199,8 @@ which you can also edit yourself. It is read at start:
 theme = auto
 font = Menlo
 font_size = 13
+# the sidebar, the top bar and the settings; 10 to 16
+menu_size = 14
 # shown before each command in zsh and bash; any text, or "shell" to keep your own prompt
 prompt = $
 # lines kept per tab, up to 200000; a full 10000 take about 30 MB of memory

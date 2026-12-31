@@ -1,14 +1,14 @@
 //! The page in the settings with your short commands.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div, px};
+use gpui::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div};
 
 use crate::Workspace;
 use crate::config;
 use crate::field::{FieldEvent, TextField};
 use crate::icons::{self, icon};
 use crate::settings::{button, heading};
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 
 /// The fields for another one.
@@ -93,7 +93,7 @@ impl Workspace {
                 .gap_4()
                 .border_b_1()
                 .border_color(hsla(theme.line))
-                .child(div().flex_none().w(px(110.)).truncate().font_family(mono.clone()).child(name.clone()))
+                .child(div().flex_none().w(ui(110.)).truncate().font_family(mono.clone()).child(name.clone()))
                 .child(
                     div()
                         .flex_1()
@@ -111,7 +111,7 @@ impl Workspace {
                         .rounded_md()
                         .cursor_pointer()
                         .hover(move |style| style.bg(active))
-                        .child(icon(icons::CLOSE, px(15.), dim))
+                        .child(icon(icons::CLOSE, ui(15.), dim))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.remove_alias(&name, window, cx);
                         })),
@@ -125,7 +125,7 @@ impl Workspace {
                 .items_center()
                 .gap_4()
                 .capture_key_down(cx.listener(Self::on_alias_key))
-                .child(div().flex_none().w(px(110.)).child(new.name.clone()))
+                .child(div().flex_none().w(ui(110.)).child(new.name.clone()))
                 .child(div().flex_1().min_w_0().child(new.command.clone()))
                 .child(
                     button("add-alias", "Add".into(), true, theme)
@@ -134,7 +134,7 @@ impl Workspace {
                 )
         });
         let problem = self.new_alias.as_ref().and_then(|new| new.problem);
-        let small = || div().text_size(px(13.)).text_color(dim);
+        let small = || div().text_size(ui(13.)).text_color(dim);
         div()
             .flex()
             .flex_col()

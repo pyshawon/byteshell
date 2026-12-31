@@ -17,6 +17,8 @@ pub struct Config {
     pub theme: ThemeChoice,
     pub font: String,
     pub font_size: f32,
+    /// Of the text outside the terminal. All else there grows and shrinks with it.
+    pub menu_size: f32,
     /// A shell to run instead of the login shell.
     pub shell: Option<String>,
     pub scrollback: usize,
@@ -53,6 +55,7 @@ pub const MAX_HISTORY: usize = 200_000;
 
 pub const MIN_FONT: f32 = 9.;
 pub const MAX_FONT: f32 = 32.;
+pub const MENU: std::ops::RangeInclusive<f32> = 10. ..=16.;
 
 impl Default for Config {
     fn default() -> Self {
@@ -61,6 +64,7 @@ impl Default for Config {
             theme: ThemeChoice::Auto,
             font: font.into(),
             font_size: 13.,
+            menu_size: 14.,
             shell: None,
             scrollback: 10_000,
             prompt: "$".into(),
@@ -221,6 +225,10 @@ impl Config {
                 Ok(size) if size.is_finite() => self.font_size = size.clamp(MIN_FONT, MAX_FONT),
                 _ => return false,
             },
+            ("menu_size", value) => match value.parse::<f32>() {
+                Ok(size) if size.is_finite() => self.menu_size = size.clamp(*MENU.start(), *MENU.end()),
+                _ => return false,
+            },
             ("scrollback", value) => match value.parse::<usize>() {
                 Ok(lines) => self.scrollback = lines.min(MAX_HISTORY),
                 _ => return false,
@@ -314,6 +322,8 @@ mod tests {
         );
         assert_eq!(config.theme, ThemeChoice::Paper);
         assert_eq!(config.font_size, MAX_FONT);
+        assert_eq!(Config::parse("menu_size = 2").menu_size, 10.);
+        assert_eq!(Config::parse("menu_size = NaN").menu_size, 14.);
         assert_eq!(config.shell.as_deref(), Some("/bin/bash"));
         assert_eq!(config.scrollback, 10_000);
     }

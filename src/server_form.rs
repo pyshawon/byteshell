@@ -3,13 +3,13 @@
 use gpui::prelude::*;
 use gpui::{
     Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, PathPromptOptions,
-    Subscription, Window, div, px,
+    Subscription, Window, div,
 };
 
 use crate::field::{FieldEvent, TextField};
 use crate::servers::{self, Kind, Server};
 use crate::settings::button;
-use crate::theme::hsla;
+use crate::theme::{hsla, ui};
 use crate::view::Look;
 use crate::{Clear, Copy, Paste};
 
@@ -213,7 +213,7 @@ impl ServerForm {
     }
 
     fn row(label: &'static str) -> Div {
-        div().flex().items_center().gap_2().min_h(px(30.)).child(div().flex_none().w(px(90.)).child(label))
+        div().flex().items_center().gap_2().min_h(ui(30.)).child(div().flex_none().w(ui(90.)).child(label))
     }
 }
 
@@ -285,7 +285,7 @@ impl Render for ServerForm {
             .on_action(|_: &Paste, _, _| {})
             .on_action(|_: &Clear, _, _| {})
             .occlude()
-            .w(px(520.))
+            .w(ui(520.))
             .max_w_full()
             .max_h_full()
             .overflow_y_scroll()
@@ -298,7 +298,7 @@ impl Render for ServerForm {
             .border_color(hsla(theme.line))
             .bg(hsla(theme.side))
             .shadow_lg()
-            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(if is_new {
+            .child(div().text_size(ui(16.)).font_weight(FontWeight::SEMIBOLD).child(if is_new {
                 "Add server"
             } else {
                 "Edit server"
@@ -309,10 +309,10 @@ impl Render for ServerForm {
             .child(Self::row("Port").child(wide(&self.port)))
             .child(Self::row("Sign in with").child(choice(false, "Key")).child(choice(true, "Password")))
             .child(if self.with_password { Self::row("Password").child(wide(&self.password)) } else { key })
-            .child(Self::row("Kind").children(kinds))
+            .child(Self::row("Kind").flex_wrap().children(kinds))
             .child(match &self.problem {
                 Some(problem) => div().text_color(hsla(theme.wait)).child(problem.clone()),
-                None => div().text_size(px(12.)).text_color(hsla(theme.dim)).child(note),
+                None => div().text_size(ui(12.)).text_color(hsla(theme.dim)).child(note),
             })
             .child(
                 div()

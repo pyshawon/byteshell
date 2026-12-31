@@ -5,16 +5,16 @@ use std::sync::{Arc, LazyLock};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, Image, ImageFormat, PathPromptOptions, PromptLevel,
-    Stateful, Window, div, img, px,
+    Stateful, Window, div, img,
 };
 
-use crate::config::{self, Config, MAX_FONT, MAX_HISTORY, MIN_FONT, ThemeChoice};
+use crate::config::{self, Config, MAX_FONT, MAX_HISTORY, MENU, MIN_FONT, ThemeChoice};
 use crate::field::{FieldEvent, TextField};
 use crate::icons::{self, icon};
 use crate::saved;
 use crate::servers;
 use crate::tabs;
-use crate::theme::{GRAPHITE, PAPER, Theme, hsla};
+use crate::theme::{GRAPHITE, PAPER, Theme, hsla, ui};
 use crate::updates;
 use crate::view::Look;
 use crate::{Clear, MAC, Paste, Workspace, set_theme};
@@ -159,7 +159,7 @@ impl Workspace {
             let chosen = page == self.page;
             div()
                 .id(name)
-                .h(px(34.))
+                .h(ui(34.))
                 .px_3()
                 .flex()
                 .items_center()
@@ -168,7 +168,7 @@ impl Workspace {
                 .cursor_pointer()
                 .when(chosen, |row| row.bg(active).font_weight(FontWeight::MEDIUM))
                 .hover(move |style| style.bg(active))
-                .child(icon(picture, px(17.), if chosen { hsla(theme.accent) } else { dim }))
+                .child(icon(picture, ui(17.), if chosen { hsla(theme.accent) } else { dim }))
                 .child(name)
                 .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
         });
@@ -188,9 +188,9 @@ impl Workspace {
             .on_action(|_: &Paste, _, _| {})
             .on_action(|_: &Clear, _, _| {})
             .occlude()
-            .w(px(800.))
+            .w(ui(800.))
             .max_w_full()
-            .h(px(560.))
+            .h(ui(560.))
             .max_h_full()
             .flex()
             .rounded_xl()
@@ -202,7 +202,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .w(px(176.))
+                    .w(ui(176.))
                     .h_full()
                     .p_3()
                     .flex()
@@ -225,7 +225,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(52.))
+                            .h(ui(52.))
                             .pl_6()
                             .pr_3()
                             .flex()
@@ -233,7 +233,7 @@ impl Workspace {
                             .justify_between()
                             .border_b_1()
                             .border_color(hsla(theme.line))
-                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_size(ui(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
                             .child(
                                 div()
                                     .id("done")
@@ -241,7 +241,7 @@ impl Workspace {
                                     .rounded_md()
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(active))
-                                    .child(icon(icons::CLOSE, px(18.), dim))
+                                    .child(icon(icons::CLOSE, ui(18.), dim))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)),
                                     ),
@@ -294,7 +294,7 @@ impl Workspace {
                 .cursor_pointer()
                 .child(
                     div()
-                        .h(px(76.))
+                        .h(ui(76.))
                         .flex()
                         .rounded_lg()
                         .overflow_hidden()
@@ -341,6 +341,16 @@ impl Workspace {
             step("+", 1.),
         ];
 
+        let step = |label: &str, change: f32| {
+            let size = (config.menu_size + change).clamp(*MENU.start(), *MENU.end());
+            (label.to_string(), false, size.to_string())
+        };
+        let menu_sizes = [
+            step("−", -1.),
+            (config.menu_size.to_string(), true, config.menu_size.to_string()),
+            step("+", 1.),
+        ];
+
         let option = if MAC { "Option key as Meta" } else { "Alt key as Meta" };
         div()
             .flex()
@@ -348,7 +358,13 @@ impl Workspace {
             .child(heading("Appearance", theme))
             .child(div().pt_2().pb_4().flex().gap_4().children(themes))
             .child(setting("Font", "", self.choices("font", fonts, None, cx), theme))
-            .child(setting("Text size", "", self.choices("font_size", sizes, None, cx), theme))
+            .child(setting("Terminal text size", "", self.choices("font_size", sizes, None, cx), theme))
+            .child(setting(
+                "Sidebar and top bar text size",
+                "Also for menus and these settings.",
+                self.choices("menu_size", menu_sizes, None, cx),
+                theme,
+            ))
             .child(heading("Terminal", theme).mt_5())
             .child(setting(
                 "Prompt",
@@ -406,7 +422,7 @@ impl Workspace {
     fn own_value(&self, name: &'static str, own: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<Look>().theme;
         if let Some((_, field, _)) = self.own_value.as_ref().filter(|(typed, ..)| *typed == name) {
-            return div().w(px(110.)).py_1().child(field.clone()).into_any_element();
+            return div().w(ui(110.)).py_1().child(field.clone()).into_any_element();
         }
         let is_own = own.is_some();
         button((name, usize::MAX), own.unwrap_or_else(|| "Custom…".into()), is_own, theme)
@@ -460,7 +476,7 @@ impl Workspace {
                 div().mt_4().px_4().py_3().rounded_lg().bg(hsla(theme.active)).child(note)
             }))
             .child(
-                div().pt_5().flex().flex_col().gap_2().text_size(px(13.)).text_color(hsla(theme.dim)).children([
+                div().pt_5().flex().flex_col().gap_2().text_size(ui(13.)).text_color(hsla(theme.dim)).children([
                     "Passwords are never in the file. They stay in this computer's password store, so you \
                      type them again on a new one.",
                     "Keys you pasted are only included if you say so. Anyone who has that file can then \
@@ -556,15 +572,15 @@ impl Workspace {
         let theme = cx.global::<Look>().theme;
         div()
             .id(name)
-            .w(px(38.))
-            .h(px(22.))
-            .p(px(3.))
+            .w(ui(38.))
+            .h(ui(22.))
+            .p(ui(3.))
             .flex()
             .when(on, |switch| switch.justify_end())
             .rounded_full()
             .cursor_pointer()
             .bg(hsla(if on { theme.accent } else { theme.line }))
-            .child(div().size(px(16.)).rounded_full().bg(hsla(if on { theme.bg } else { theme.dim })))
+            .child(div().size(ui(16.)).rounded_full().bg(hsla(if on { theme.bg } else { theme.dim })))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.change(name, if on { "false" } else { "true" }, window, cx);
             }))
@@ -591,7 +607,7 @@ fn count(text: &str) -> Option<usize> {
 
 /// A tiny picture of a window in that theme.
 fn sample(theme: Theme) -> Div {
-    let bar = |width: f32, color| div().w(px(width)).h(px(4.)).rounded_full().bg(hsla(color));
+    let bar = |width: f32, color| div().w(ui(width)).h(ui(4.)).rounded_full().bg(hsla(color));
     div()
         .flex_1()
         .h_full()
@@ -599,12 +615,12 @@ fn sample(theme: Theme) -> Div {
         .bg(hsla(theme.bg))
         .child(
             div()
-                .w(px(26.))
+                .w(ui(26.))
                 .h_full()
-                .p(px(6.))
+                .p(ui(6.))
                 .flex()
                 .flex_col()
-                .gap(px(5.))
+                .gap(ui(5.))
                 .bg(hsla(theme.side))
                 .child(bar(14., theme.ink))
                 .child(bar(11., theme.dim))
@@ -612,10 +628,10 @@ fn sample(theme: Theme) -> Div {
         )
         .child(
             div()
-                .p(px(8.))
+                .p(ui(8.))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(ui(6.))
                 .child(bar(30., theme.accent))
                 .child(bar(44., theme.ink))
                 .child(bar(24., theme.dim)),
@@ -623,7 +639,7 @@ fn sample(theme: Theme) -> Div {
 }
 
 pub fn heading(text: &'static str, theme: Theme) -> Div {
-    div().pb_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(theme.dim)).child(text)
+    div().pb_1().text_size(ui(12.)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(theme.dim)).child(text)
 }
 
 fn setting(label: &'static str, note: &'static str, control: AnyElement, theme: Theme) -> Div {
@@ -635,10 +651,11 @@ fn setting(label: &'static str, note: &'static str, control: AnyElement, theme: 
         .gap_6()
         .border_b_1()
         .border_color(hsla(theme.line))
-        .child(div().flex_none().w(px(215.)).child(label).when(!note.is_empty(), |text| {
-            text.child(div().text_size(px(12.)).text_color(hsla(theme.dim)).child(note))
+        .child(div().w(ui(215.)).min_w(ui(80.)).child(label).when(!note.is_empty(), |text| {
+            text.child(div().text_size(ui(12.)).text_color(hsla(theme.dim)).child(note))
         }))
-        .child(div().flex_1().min_w_0().flex().justify_end().child(control))
+        // Wide enough for a few small buttons. In a small window the label gives way.
+        .child(div().flex_1().min_w(ui(110.)).flex().justify_end().child(control))
 }
 
 fn shortcuts(theme: Theme) -> AnyElement {
@@ -703,7 +720,7 @@ fn about_text(theme: Theme, updates: [Div; 2]) -> AnyElement {
             .child(text)
             .on_click(move |_, _, cx| cx.open_url(url))
     };
-    let small = || div().text_size(px(13.)).text_color(hsla(theme.dim));
+    let small = || div().text_size(ui(13.)).text_color(hsla(theme.dim));
     div()
         .flex()
         .flex_col()
@@ -715,14 +732,14 @@ fn about_text(theme: Theme, updates: [Div; 2]) -> AnyElement {
                 .gap_4()
                 .child(
                     // The picture has some empty space around it, as icons do on a Mac.
-                    img(logo()).flex_none().size(px(72.)).m(px(-7.)),
+                    img(logo()).flex_none().size(ui(72.)).m(ui(-7.)),
                 )
                 .child(
                     div()
                         .child(
                             div()
-                                .text_size(px(18.))
-                                .line_height(px(24.))
+                                .text_size(ui(18.))
+                                .line_height(ui(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Byteshell"),
                         )
@@ -749,8 +766,8 @@ fn about_text(theme: Theme, updates: [Div; 2]) -> AnyElement {
                         .p_4()
                         .rounded_lg()
                         .bg(hsla(theme.side))
-                        .text_size(px(12.))
-                        .line_height(px(17.))
+                        .text_size(ui(12.))
+                        .line_height(ui(17.))
                         .text_color(hsla(theme.dim))
                         // The window decides where lines end.
                         .flex()
