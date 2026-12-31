@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
@@ -71,11 +72,10 @@ fn label(args: &[String]) -> Option<String> {
 }
 
 fn project(folder: &Path) -> Option<PathBuf> {
-    let home = std::env::home_dir();
     // Some keep their settings in a repository that is their whole home folder.
-    let mut around = folder.ancestors().filter(|&folder| home.as_deref() != Some(folder));
+    let mut around = folder.ancestors().filter(|folder| !is_home(folder));
     let project = around.find(|folder| folder.join(".git").exists()).unwrap_or(folder);
-    (home.as_deref() != Some(project)).then(|| project.to_owned())
+    (!is_home(project)).then(|| project.to_owned())
 }
 
 /// The branch name, or a short commit id when no branch is checked out. Reads `.git`
@@ -208,9 +208,23 @@ fn split_arguments(bytes: &[u8], count: usize) -> Vec<String> {
         .collect()
 }
 
+/// Your home folder, and where it really is if it is reached through a link. A shell tells the second.
+fn homes() -> &'static [PathBuf] {
+    static HOMES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    HOMES.get_or_init(|| {
+        let home = std::env::home_dir();
+        let real = home.as_ref().and_then(|home| fs::canonicalize(home).ok());
+        home.into_iter().chain(real).collect()
+    })
+}
+
+fn is_home(folder: &Path) -> bool {
+    homes().iter().any(|home| home == folder)
+}
+
 /// `~/code/shop` instead of `/Users/me/code/shop`.
 pub fn short_path(path: &Path) -> String {
-    match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+    match homes().iter().find_map(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),

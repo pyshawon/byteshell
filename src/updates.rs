@@ -111,7 +111,10 @@ fn place(program: &Path, home: &Path) -> Option<Place> {
             program.ancestors().nth(3).filter(|path| path.extension().is_some_and(|e| e == "app"))?;
         return Some(Place::Bundle(bundle.into()));
     }
-    (program == home.join(".local/bin/byteshell")).then(|| Place::Installed(program.into()))
+    let installed = home.join(".local/bin/byteshell");
+    // The system tells where the program really is, also if the home folder is reached through a link.
+    let is_installed = program == installed || fs::canonicalize(&installed).is_ok_and(|real| real == program);
+    is_installed.then(|| Place::Installed(program.into()))
 }
 
 fn own_place() -> Option<Place> {
