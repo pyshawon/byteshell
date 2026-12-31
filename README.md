@@ -92,6 +92,9 @@ an orange dot means it has finished or wants you. Closing the last tab opens a n
 Each window has its own tabs. A new one is also in the right-click menu of the app in the Dock. The
 app ends when you close its last window.
 
+While you type, the rest of the last command that began the same way is shown in grey. Press → or End to
+take it, or go on typing. It comes from the history your shell keeps on this computer, in zsh and bash.
+
 Right-click the terminal to copy, paste, select all or clear. Right-click a tab, a server or a file
 for more. Hold Shift to select text in a program that uses the mouse itself.
 
@@ -151,7 +154,7 @@ theme = auto
 font = Menlo
 font_size = 13
 # shown before each command in zsh and bash; any text, or "shell" to keep your own prompt
-prompt = >
+prompt = $
 # lines kept per tab
 scrollback = 10000
 shell = /bin/zsh
@@ -163,6 +166,8 @@ show_servers = false
 pin_input = true
 # put selected text on the clipboard at once
 copy_on_select = false
+# suggest the rest of a command while you type
+suggestions = true
 # how wide the sidebar and the files are
 sidebar_width = 236
 files_width = 300

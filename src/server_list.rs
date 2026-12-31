@@ -14,9 +14,26 @@ use crate::icons::{self, icon};
 use crate::menu::item;
 use crate::server_form::{FormEvent, ServerForm};
 use crate::servers::{self, Login, Server};
-use crate::theme::hsla;
+use crate::theme::{Theme, hsla};
 use crate::view::{Look, TerminalView};
 use crate::{MAC, Workspace, workspaces};
+
+/// A number in a round spot.
+fn badge(count: usize, theme: Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded_full()
+        .bg(hsla(theme.ink).opacity(0.12))
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(count.to_string())
+}
 
 impl Workspace {
     /// Shows your own servers, and after them the ones from ssh's settings.
@@ -446,9 +463,7 @@ impl Workspace {
             .child(icon(icons::SERVER, px(17.), dim))
             .when(!folded, |top| {
                 top.child(div().flex_1().child("Servers"))
-                    .when(!open && count > 0, |top| {
-                        top.child(div().text_size(px(12.)).child(count.to_string()))
-                    })
+                    .when(count > 0, |top| top.child(badge(count, theme)))
                     .child(icon(if open { icons::OPENED } else { icons::CLOSED }, px(15.), dim))
             })
             .on_click(cx.listener(move |this, _, window, cx| {

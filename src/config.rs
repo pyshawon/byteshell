@@ -2,6 +2,7 @@
 //! The file is optional. Each line is `name = value`; `#` starts a comment.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{fs, io};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +29,8 @@ pub struct Config {
     /// Keep the line you type on in view while you look further up.
     pub pin_input: bool,
     pub copy_on_select: bool,
+    /// Suggest the rest of a command while you type.
+    pub suggestions: bool,
     /// How wide the panels at the sides are.
     pub sidebar_width: f32,
     pub files_width: f32,
@@ -48,11 +51,12 @@ impl Default for Config {
             font_size: 13.,
             shell: None,
             scrollback: 10_000,
-            prompt: ">".into(),
+            prompt: "$".into(),
             option_as_meta: !cfg!(target_os = "macos"),
             show_servers: false,
             pin_input: true,
             copy_on_select: false,
+            suggestions: true,
             sidebar_width: 236.,
             files_width: 300.,
         }
@@ -85,7 +89,8 @@ pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     // Your file may be a link to one kept elsewhere.
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut new = path.clone().into_os_string();
-    new.push(format!(".{}.new", std::process::id()));
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    new.push(format!(".{}-{}.new", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let written = fs::write(&new, text).and_then(|()| {
         if let Ok(old) = fs::metadata(&path) {
             fs::set_permissions(&new, old.permissions())?;
@@ -158,6 +163,8 @@ impl Config {
             ("pin_input", "false") => self.pin_input = false,
             ("copy_on_select", "true") => self.copy_on_select = true,
             ("copy_on_select", "false") => self.copy_on_select = false,
+            ("suggestions", "true") => self.suggestions = true,
+            ("suggestions", "false") => self.suggestions = false,
             ("show_servers", "true") => self.show_servers = true,
             ("show_servers", "false") => self.show_servers = false,
             ("sidebar_width" | "files_width", value) => match value.parse::<f32>() {

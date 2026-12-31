@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use crate::config::{self, Config};
 use crate::reflow;
 use crate::servers::{self, Connection, Login, Secret, Server};
+use crate::suggest;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
@@ -87,6 +89,8 @@ pub struct Session {
     /// Where `sftp` can join, if this is a server.
     pub control: Option<PathBuf>,
     secret: Option<Secret>,
+    /// What the messages of the prompt begin with.
+    mark: Option<String>,
     events: Events,
     input: EventLoopSender,
     /// While the program is told that the window is taller than it is.
@@ -110,13 +114,26 @@ impl Session {
         {
             eprintln!("the prompt could not be set: {error}");
         }
+        // Random, so that nothing you run can pretend to be the prompt. Only our scripts hide it again.
+        let mark = env.contains_key("BYTESHELL_PROMPT").then(|| {
+            let mark = format!("byteshell-{:016x}:", RandomState::new().hash_one(0));
+            env.insert("BYTESHELL_MARK".into(), mark.clone());
+            mark
+        });
         let options = tty::Options {
             shell: Some(Shell::new(shell, args)),
             working_directory: folder.or_else(std::env::home_dir),
             drain_on_exit: true,
             env,
         };
-        Self::run(&options, config, size)
+        let (mut session, events) = Self::run(&options, config, size)?;
+        session.mark = mark;
+        Ok((session, events))
+    }
+
+    /// What the prompt tells the app, if this title is not a title.
+    pub fn message(&self, title: &str) -> Option<String> {
+        title.strip_prefix(self.mark.as_ref()?).map(|text| text.replace(suggest::SEMICOLON, ";"))
     }
 
     fn run(
@@ -141,6 +158,7 @@ impl Session {
                 shell,
                 control: None,
                 secret: None,
+                mark: None,
                 events,
                 input,
                 before: None,
@@ -387,6 +405,60 @@ mod tests {
                 text(&session).contains(&format!("[{}]", std::env::var("ZDOTDIR").unwrap_or_default()))
             });
         }
+    }
+
+    /// What the prompt tells the app: where the history is, and what you ran, if the shell keeps it.
+    #[test]
+    fn prompts_tell_what_ran() {
+        let home = std::env::temp_dir().join(format!("byteshell-tell-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let file = home.join("kept").to_string_lossy().into_owned();
+        let own =
+            format!("HISTFILE='{file}'; SAVEHIST=100; HISTCONTROL=ignorespace; HISTIGNORE='export *'; ");
+        let own =
+            own + "HISTORY_IGNORE='(export *)'; HISTTIMEFORMAT='%F %T '\nset -u; alias history='false'\n";
+        for name in [".zshrc", ".bash_profile", ".bashrc"] {
+            fs::write(home.join(name), &own).unwrap();
+        }
+        for name in ["zsh", "bash"] {
+            let shell = format!("/bin/{name}");
+            if !fs::exists(&shell).unwrap() {
+                continue;
+            }
+            let mut args = if cfg!(target_os = "macos") { vec!["-l".to_string()] } else { vec![] };
+            let mut env = environment();
+            env.insert("BYTESHELL_MARK".into(), "mark:".into());
+            shorten_prompt(&shell, "ok>", &mut args, &mut env).unwrap();
+            env.insert("HOME".into(), home.to_string_lossy().into());
+            env.insert("BYTESHELL_ZDOTDIR".into(), home.to_string_lossy().into());
+            let options = tty::Options { shell: Some(Shell::new(shell, args)), env, ..Default::default() };
+            let (mut session, mut events) =
+                Session::run(&options, &Config::default(), Size::default()).unwrap();
+            session.mark = Some("mark:".into());
+            let mut told = Vec::new();
+            let mut hear = |session: &Session, last: &str| {
+                wait(&format!("{name}: {last}"), || {
+                    session.caught_up();
+                    while let Ok(event) = events.try_recv() {
+                        if let Event::Title(title) = event {
+                            told.extend(session.message(&title).filter(|text| text != "prompt"));
+                        }
+                    }
+                    told.last().is_some_and(|text| text == last)
+                });
+            };
+            hear(&session, &format!("{name} {file}"));
+            session.write(&b"export A=1\n"[..]);
+            session.write(&b"echo a; echo \"b  c\" '\xc3\xa9'\n"[..]);
+            hear(&session, "ran echo a; echo \"b  c\" 'é'");
+            session.write(&b"echo [${BYTESHELL_MARK-}]; true\n"[..]);
+            hear(&session, "ran echo [${BYTESHELL_MARK-}]; true");
+            wait(name, || text(&session).contains("[]"));
+            assert_eq!(told.len(), 3, "{told:?}");
+            session.write(&b"exit\n"[..]);
+            wait_for_exit(&mut events);
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     /// The prompt has to win over a theme or hook in your own files, from the first line on.

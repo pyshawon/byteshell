@@ -34,6 +34,7 @@ use crate::reflow;
 use crate::servers::{Login, Server};
 use crate::session::{Events, Session, Size};
 use crate::settings::button;
+use crate::suggest::{self, History, Message, Sent, Typed};
 use crate::theme::{self, Theme, hsla};
 
 /// What every tab shares. Changing it redraws the window.
@@ -69,6 +70,8 @@ struct Layout {
 struct Pinned {
     top: usize,
     rows: usize,
+    /// They begin with a line of their own, so there is no need for ours.
+    has_line: bool,
 }
 
 /// A link under the mouse.
@@ -99,6 +102,8 @@ pub struct TerminalView {
     session: Session,
     pub focus: FocusHandle,
     pub info: Info,
+    /// The prompt this tab began with. A new one in the settings is for new tabs.
+    prompt: String,
     /// The server this tab is connected to, if it is not a shell on this computer.
     pub server: Option<Server>,
     /// The connection to the server has ended.
@@ -141,6 +146,8 @@ pub struct TerminalView {
     /// How far up you were in the history, from 0 to 1.
     part: Option<f32>,
     last_output: Instant,
+    /// What you typed, until the shell has shown it.
+    sent: Sent,
     /// Where the program in front began: what you last ran in the shell.
     program_start: Option<reflow::Start>,
     /// What the shell's startup files had started before you typed anything.
@@ -162,7 +169,9 @@ impl Layout {
     fn pinned_at(&self, y: Pixels) -> Option<usize> {
         let pinned = self.pinned?;
         let down = y - self.pinned_top(pinned);
-        (down >= px(0.)).then(|| pinned.top + ((down / self.cell.height) as usize).min(pinned.rows - 1))
+        // The space above belongs to them too, because the row it covers cannot be seen.
+        (down >= -self.cell.height)
+            .then(|| pinned.top + ((down.max(px(0.)) / self.cell.height) as usize).min(pinned.rows - 1))
     }
 }
 
@@ -206,7 +215,11 @@ fn typing_rows<T: EventListener>(screen: &Term<T>) -> Option<Pinned> {
     if (shown && cursor < top) || (top..=bottom).all(is_blank) {
         return None;
     }
-    Some(Pinned { top, rows: bottom + 1 - top })
+    // A plain line at the top, as Claude Code has, would only double ours.
+    let is_plain = cells(top).all(|cell| matches!(cell.c, '─' | '━' | '═' | ' ' | '\0'));
+    let is_extra = is_edge(top) && is_plain && top < bottom && !(shown && cursor == top);
+    let top = top + is_extra as usize;
+    Some(Pinned { top, rows: bottom + 1 - top, has_line: is_edge(top) })
 }
 
 impl EventEmitter<TabEvent> for TerminalView {}
@@ -270,6 +283,7 @@ impl TerminalView {
                     None => process::info(&session.terminal, session.shell),
                 },
                 server,
+                prompt: cx.global::<Look>().config.prompt.clone(),
                 lost: false,
                 session,
                 focus: cx.focus_handle(),
@@ -297,6 +311,7 @@ impl TerminalView {
                 stretched: Instant::now(),
                 part: None,
                 last_output: Instant::now(),
+                sent: Sent::new(),
                 program_start: None,
                 helpers: None,
                 checking: false,
@@ -338,6 +353,14 @@ impl TerminalView {
                 }
                 self.check_soon(cx);
                 cx.notify();
+            }
+            Event::Title(title) if let Some(text) = self.session.message(&title) => {
+                match Message::read(&text) {
+                    Some(Message::Prompt) => self.sent.start(),
+                    Some(Message::Ran(command)) => cx.global_mut::<History>().add(command),
+                    Some(Message::File { path, is_zsh }) => cx.global_mut::<History>().load(path, is_zsh),
+                    None => {}
+                }
             }
             Event::Title(title) => {
                 let busy = is_busy(&title);
@@ -422,6 +445,7 @@ impl TerminalView {
         if run && self.server.is_none() && self.running().is_none() {
             self.program_start = reflow::start(&self.session.screen.lock());
         }
+        self.sent.add(&bytes);
         self.session.screen.lock().selection = None;
         self.session.write(bytes);
         if std::mem::take(&mut self.waiting) {
@@ -431,6 +455,29 @@ impl TerminalView {
             self.jump_to_bottom(cx);
         }
         cx.notify();
+    }
+
+    /// What you have typed so far in the shell, if it shows our prompt.
+    fn typed(&self, cx: &App) -> Option<Typed> {
+        let is_on = cx.global::<Look>().config.suggestions;
+        if !is_on || self.sent.moved || self.server.is_some() || self.info.program.is_some() {
+            return None;
+        }
+        suggest::typed(&self.session.screen.lock(), &self.prompt)
+    }
+
+    /// The rest of a command you ran before.
+    fn rest(&self, typed: &Typed, cx: &App) -> Option<String> {
+        if self.sent.is_completing(&typed.text) {
+            return None;
+        }
+        cx.global::<History>().rest(&typed.text).map(str::to_string)
+    }
+
+    /// As much of it as there is room for.
+    fn suggestion(&self, cx: &App) -> Option<String> {
+        let typed = self.typed(cx)?;
+        Some(self.rest(&typed, cx)?.chars().take(typed.room).collect())
     }
 
     /// The shell ended as soon as it began, so another one would do the same.
@@ -1057,6 +1104,21 @@ impl TerminalView {
             cx.emit(TabEvent::Reconnect);
             return cx.stop_propagation();
         }
+        let key = event.keystroke.key.as_str();
+        let is_plain = !event.keystroke.modifiers.modified() && self.composing.is_empty();
+        // If this is known, the cursor is at the end of the line.
+        let typed = if is_plain { self.typed(cx) } else { None };
+        if matches!(key, "right" | "end")
+            && let Some(typed) = &typed
+            && let Some(rest) = self.rest(typed, cx)
+            && self.running().is_none()
+        {
+            // Not before the shell has shown all that you typed: until then the line is not known.
+            if self.sent.is_shown(&typed.text) {
+                self.send(rest.into_bytes(), false, cx);
+            }
+            return cx.stop_propagation();
+        }
         let meta = cx.global::<Look>().config.option_as_meta;
         let bytes = keys::encode(&event.keystroke, self.mode(), meta).or_else(|| {
             // A held letter repeats. Otherwise macOS would offer accents instead.
@@ -1070,7 +1132,14 @@ impl TerminalView {
             // With Shift or Option, Enter usually starts another line instead.
             let run = event.keystroke.key == "enter" && !held.shift && !held.alt
                 || held.control && event.keystroke.key == "c";
+            let line = typed.map(|typed| self.sent.whole(&typed.text));
             self.send(bytes, run, cx);
+            match key {
+                "tab" => self.sent.tab(line),
+                // It has nowhere to go from there.
+                "right" if line.is_some() => self.sent.moved = false,
+                _ => {}
+            }
             cx.stop_propagation();
         }
     }
@@ -1166,7 +1235,7 @@ impl Render for TerminalView {
         self.check_link();
         let theme = cx.global::<Look>().theme;
         let pinned = self.pinned(cx).zip(self.layout);
-        let pinned = pinned.map(|(pinned, layout)| layout.cell.height * pinned.rows as f32);
+        let pinned = pinned.map(|(pinned, layout)| layout.cell.height * (pinned.rows + 1) as f32);
         let on_bar = self.over_bar || self.dragging_bar.is_some();
         div()
             .relative()
@@ -1330,9 +1399,10 @@ impl Element for Screen {
             let layout = Layout { bounds, cell, pinned: view.pinned(cx) };
             view.layout = Some(layout);
             view.session.caught_up();
+            let rest = view.suggestion(cx);
             let focused = view.focus.is_focused(window) && window.is_window_active();
             let painter = Painter { bounds, cell, scale, theme, font, font_size, focused };
-            let (layers, bar) = painter.frame(view, layout, window);
+            let (layers, bar) = painter.frame(view, layout, rest.as_deref(), window);
             view.drawn = layers.clone();
             Frame { layers, bar, area }
         })
@@ -1444,6 +1514,7 @@ impl Painter {
         &self,
         view: &mut TerminalView,
         layout: Layout,
+        rest: Option<&str>,
         window: &Window,
     ) -> (Vec<(Bounds<Pixels>, Layer)>, Option<PaintQuad>) {
         let bar = view.bar(layout).map(|place| {
@@ -1481,7 +1552,8 @@ impl Painter {
         let rows = screen.screen_lines() as i32;
 
         let mut main = layer();
-        let hidden = layout.pinned.map_or(0, |pinned| pinned.rows as i32);
+        // One more row makes the space around the line above the pinned ones.
+        let hidden = layout.pinned.map_or(0, |pinned| pinned.rows as i32 + 1);
         // While between two lines, part of one more line shows at the top.
         let first = if offset > px(0.) { -1 } else { 0 };
         for row in first..rows - hidden {
@@ -1498,7 +1570,7 @@ impl Painter {
         }
         let Some(pinned) = layout.pinned else {
             let y = self.bounds.top() + self.cell.height * (cursor.point.line.0 + shown) as f32 + offset;
-            self.typing(y, &see, &view.composing, window, &mut main);
+            self.typing(y, &see, &view.composing, rest, window, &mut main);
             return (vec![(self.bounds, main)], bar);
         };
 
@@ -1508,20 +1580,37 @@ impl Painter {
         for line in pinned.top..pinned.top + pinned.rows {
             self.row(Line(line as i32), y(line as i32), &see, window, &mut below);
         }
-        let edge = Bounds::new(point(self.bounds.left(), top), size(self.bounds.size.width, px(1.)));
-        below.shapes.push(fill(edge, hsla(self.theme.accent).opacity(0.5)));
-        self.typing(y(cursor.point.line.0), &see, &view.composing, window, &mut below);
-        let upper = Bounds::from_corners(self.bounds.origin, point(self.bounds.right(), top));
-        let lower = Bounds::from_corners(point(self.bounds.left(), top), self.bounds.bottom_right());
+        let gap = top - self.cell.height;
+        if !pinned.has_line {
+            let middle = point(self.bounds.left(), gap + (self.cell.height / 2.).floor());
+            let line = Bounds::new(middle, size(self.bounds.size.width, px(1.)));
+            below.shapes.push(fill(line, hsla(self.theme.accent).opacity(0.5)));
+        }
+        self.typing(y(cursor.point.line.0), &see, &view.composing, rest, window, &mut below);
+        let upper = Bounds::from_corners(self.bounds.origin, point(self.bounds.right(), gap));
+        let lower = Bounds::from_corners(point(self.bounds.left(), gap), self.bounds.bottom_right());
         (vec![(upper, main), (lower, below)], bar)
     }
 
-    /// The cursor, or the text being composed at its place.
-    fn typing(&self, y: Pixels, see: &See, composing: &str, window: &Window, layer: &mut Layer) {
+    /// The cursor with the suggestion after it, or the text being composed at its place.
+    fn typing(
+        &self,
+        y: Pixels,
+        see: &See,
+        composing: &str,
+        rest: Option<&str>,
+        window: &Window,
+        layer: &mut Layer,
+    ) {
         let area = size(self.cell.width * see.cursor_columns.len() as f32, self.cell.height);
         let place = Bounds::new(self.place(see.cursor.point.column.0, y), area);
         if composing.is_empty() {
             layer.cursor = self.cursor(see.cursor.shape, place);
+            if let Some(rest) = rest.filter(|_| self.focused) {
+                let color = theme::mix(self.theme.dim, see.page, 0.25);
+                let width = rest.is_ascii().then_some(self.cell.width);
+                layer.lines.push((place.origin, self.shape(rest, color, Flags::empty(), width, window)));
+            }
         } else {
             self.compose(composing, place, window, layer);
         }
@@ -1738,9 +1827,12 @@ mod tests {
         assert_eq!(rows("one\x1b[?25l"), None);
         // Claude Code: a box with a line below it, and no cursor of its own.
         let claude = format!("\x1b[?25la\nb\n{edge}\n> hi\n{edge}\n  help\n");
-        assert_eq!(rows(&claude), Some((2, 4)));
+        assert_eq!(rows(&claude), Some((3, 3)));
         // The same with the real cursor in the box.
-        assert_eq!(rows(&format!("a\nb\n{edge}\n> hi\n{edge}\n  help\x1b[4;5H")), Some((2, 4)));
+        assert_eq!(rows(&format!("a\nb\n{edge}\n> hi\n{edge}\n  help\x1b[4;5H")), Some((3, 3)));
+        // A line with words in it stays.
+        let named = format!("a\nb\n{} hi {}\n> hi\n{edge}\x1b[4;5H", "─".repeat(8), "─".repeat(8));
+        assert_eq!(rows(&named), Some((2, 3)));
         // A table above the prompt is not a box.
         assert_eq!(rows(&format!("{edge}\nx\n{edge}\n> ls")), Some((3, 1)));
         assert_eq!(rows("\x1b[?1049h> ls"), None);

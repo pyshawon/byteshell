@@ -18,6 +18,7 @@ mod server_list;
 mod servers;
 mod session;
 mod settings;
+mod suggest;
 mod theme;
 mod view;
 
@@ -533,6 +534,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, drag_window)
                     .child(fold),
             )
+            .child(self.tabs_top(cx))
             .child(
                 div()
                     .id("tabs")
@@ -542,18 +544,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(section("Terminal", self.folded, theme))
-                    .children(tabs)
-                    .child(
-                        self.side_button(
-                            "new-tab",
-                            icons::PLUS,
-                            "New tab",
-                            if MAC { "⌘T" } else { "Ctrl+Shift+T" },
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx))),
-                    ),
+                    .children(tabs),
             )
             .child(self.server_list(window, cx))
             .child(
@@ -567,6 +558,46 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
             .when(!self.folded, |side| side.child(self.edge(Edge::Sidebar, cx)))
+    }
+
+    /// The name of the list of tabs, and the button for another one. It stays while the list scrolls.
+    fn tabs_top(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.global::<Look>().theme;
+        let (ink, dim, active) = (hsla(theme.ink), hsla(theme.dim), hsla(theme.active));
+        let new = div()
+            .id("new-tab")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(28.))
+            .px_2()
+            .rounded_md()
+            .text_color(dim)
+            .cursor_pointer()
+            .hover(move |style| style.bg(active).text_color(ink))
+            .child(icon(icons::PLUS, px(15.), dim))
+            .when(!self.folded, |new| new.child("New"))
+            .on_click(cx.listener(|this, _, window, cx| this.add_tab(window, cx)));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .mb_2()
+            .when(self.folded, |top| top.justify_center())
+            .when(!self.folded, |top| {
+                top.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(dim)
+                        .child("Terminals"),
+                )
+            })
+            .child(new)
     }
 
     /// The edge of a panel, to drag it wider or narrower. A double click gives the usual width.
@@ -930,21 +961,6 @@ fn describe(view: &TerminalView) -> (String, String) {
         None if view.waiting => (folder, "Finished".into()),
         None => (folder, path),
     }
-}
-
-/// The name of a part of the sidebar.
-fn section(name: &'static str, folded: bool, theme: theme::Theme) -> gpui::Div {
-    div()
-        .flex_none()
-        .h(px(28.))
-        .px_3()
-        .flex()
-        .items_center()
-        .gap_2()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hsla(theme.dim))
-        .when(!folded, |section| section.child(div().flex_1().child(name)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1315,6 +1331,7 @@ fn main() {
     let _ = servers::program();
     gpui_platform::application().run(|cx: &mut App| {
         let config = Config::load();
+        cx.set_global(suggest::History::default());
         cx.set_global(Look { config, theme: GRAPHITE });
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);

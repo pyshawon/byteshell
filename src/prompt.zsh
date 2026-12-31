@@ -6,13 +6,18 @@ else
   unset ZDOTDIR
 fi
 unset BYTESHELL_ZDOTDIR
+# The app knows by this mark that a message is from here, and not from something you run.
+typeset -g _byteshell_mark=${BYTESHELL_MARK-}
+unset BYTESHELL_MARK
 
 if [[ -o interactive ]]; then
   _byteshell_prompt() {
     # Your own options may change how zsh reads the lines below.
     emulate -L zsh
+    _byteshell_tell prompt
     # Red if the last command failed, but not for what your own files did before the first one.
     if (( ! $+_byteshell_failed )); then
+      _byteshell_tell "zsh $HISTFILE"
       typeset -g _byteshell_failed=blue
       typeset -ga preexec_functions
       preexec_functions+=(_byteshell_ran)
@@ -26,7 +31,20 @@ if [[ -o interactive ]]; then
       zmodload zsh/sched && sched +0 _byteshell_prompt
     fi
   }
-  _byteshell_ran() { _byteshell_failed=red }
+  # For the suggestions: what you ran, unless you told zsh not to save it. With a hook of your own
+  # that decides this, the app only knows what the file has when it starts.
+  _byteshell_ran() {
+    emulate -L zsh
+    setopt extended_glob
+    _byteshell_failed=red
+    if [[ -n $HISTFILE && ${SAVEHIST:-0} -gt 0 && -z $functions[zshaddhistory]$zshaddhistory_functions && ( -z $HISTORY_IGNORE || $1 != ${~HISTORY_IGNORE} ) ]]; then
+      _byteshell_tell "ran $1"
+    fi
+  }
+  # As a title of the window, with another sign for ";", which would divide it.
+  _byteshell_tell() {
+    [[ $1 == *[[:cntrl:]]* ]] || print -rn -- $'\e]2;'"$_byteshell_mark${1//;/}"$'\a'
+  }
   typeset -ga precmd_functions
   precmd_functions+=(_byteshell_prompt)
 fi

@@ -49,7 +49,7 @@ const FONTS: [&str; 9] = [
 ];
 
 /// "shell" keeps the shell's own.
-const PROMPTS: [&str; 4] = [">", "$", "❯", "shell"];
+const PROMPTS: [&str; 4] = ["$", ">", "❯", "shell"];
 
 /// What a button says, whether it is the current choice, and the value it saves.
 type Choice = (String, bool, String);
@@ -348,6 +348,12 @@ impl Workspace {
                 "Keep the typing line in view",
                 "Scroll up and go on typing while you read.",
                 self.switch("pin_input", config.pin_input, cx),
+                theme,
+            ))
+            .child(setting(
+                "Suggest while you type",
+                "From your history, in grey. Press → to take it. Not with the shell's own prompt.",
+                self.switch("suggestions", config.suggestions, cx),
                 theme,
             ))
             .child(setting(
