@@ -345,6 +345,8 @@ impl Workspace {
             let size = (config.menu_size + change).clamp(*MENU.start(), *MENU.end());
             (label.to_string(), false, size.to_string())
         };
+        let icons = [("Bright", true), ("Soft", false)];
+        let icons = icons.map(|(name, on)| (name.into(), config.bright_icons == on, on.to_string()));
         let menu_sizes = [
             step("−", -1.),
             (config.menu_size.to_string(), true, config.menu_size.to_string()),
@@ -365,6 +367,7 @@ impl Workspace {
                 self.choices("menu_size", menu_sizes, None, cx),
                 theme,
             ))
+            .child(setting("Tab icons", "", self.choices("bright_icons", icons, None, cx), theme))
             .child(heading("Terminal", theme).mt_5())
             .child(setting(
                 "Prompt",

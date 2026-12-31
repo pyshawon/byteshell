@@ -115,8 +115,6 @@ pub struct TerminalView {
     pub server: Option<Server>,
     /// The connection to the server has ended.
     pub lost: bool,
-    /// Something was run or the folder was changed. Until then the tab is simply a new one.
-    pub used: bool,
     started: Instant,
     /// A name you gave the tab, used instead of the automatic one.
     pub name: Option<String>,
@@ -308,7 +306,6 @@ impl TerminalView {
                 lost: false,
                 session,
                 focus: cx.focus_handle(),
-                used: false,
                 started: Instant::now(),
                 name: None,
                 waiting: false,
@@ -462,7 +459,6 @@ impl TerminalView {
                 this.session.caught_up();
                 let info = process::info(&this.session.terminal, this.session.shell);
                 if info != this.info {
-                    this.used |= info.program.is_some() || info.folder != this.info.folder;
                     if info.program != this.info.program {
                         this.working = false;
                         this.seen();

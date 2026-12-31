@@ -111,9 +111,9 @@ app first.
 | Find a server and connect | Cmd+P | Ctrl+Shift+P |
 
 A new tab opens in your home folder; to get one in the folder of another tab, right-click that tab. It is
-called "New terminal" until you go to a folder or run something, and then it is named
-after that. A tab you rename keeps its name until it closes; rename it to nothing to get the
-automatic one back. The picture shows what runs in it, such as Claude Code, Docker or a server, and
+called "New terminal" there, and else after the folder or what runs in it. A tab you rename keeps its name until it closes; rename it to nothing to get the
+automatic one back. The picture shows what runs in it, such as Claude Code, Docker or a server, and its
+colour is the same for tabs of the same project;
 an orange dot means it has finished or wants you. Closing the last tab opens a new one.
 
 Split view puts a second terminal beside the first, in the same tab. Click the other side or press the
@@ -202,6 +202,8 @@ font = Menlo
 font_size = 13
 # the sidebar, the top bar and the settings; 10 to 16
 menu_size = 14
+# full colours for the pictures of the tabs, or only a hint of them
+bright_icons = true
 # shown before each command in zsh and bash; any text, or "shell" to keep your own prompt
 prompt = $
 # lines kept per tab, up to 200000; a full 10000 take about 30 MB of memory

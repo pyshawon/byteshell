@@ -1,5 +1,7 @@
 //! The two themes, and turning terminal colours into screen colours.
 
+use std::path::Path;
+
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{App, Hsla, Rems, Rgba, Window, px, rems};
@@ -132,6 +134,16 @@ impl Theme {
             Kind::Testing => self.ansi[3],
             Kind::Personal => self.ansi[2],
         }
+    }
+
+    /// Tabs of the same project have the same colour. Red, yellow and green are for servers.
+    pub fn project(&self, folder: Option<&Path>) -> Rgb {
+        let pink = if self.bg == PAPER.bg { hex(0xa8326e) } else { hex(0xf2a0c4) };
+        let colors = [self.accent, self.ansi[5], self.ansi[6], pink];
+        let bytes = folder.into_iter().flat_map(|folder| folder.as_os_str().as_encoded_bytes());
+        // FNV-1a, which spreads names that are nearly the same.
+        let hash = bytes.fold(0x811c9dc5u32, |hash, &byte| (hash ^ byte as u32).wrapping_mul(0x01000193));
+        if folder.is_none() { self.accent } else { colors[(hash >> 8) as usize % colors.len()] }
     }
 
     pub fn claude(&self) -> Rgb {

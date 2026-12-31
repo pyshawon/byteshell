@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub struct Info {
     pub folder: Option<PathBuf>,
     pub branch: Option<String>,
+    /// The folder of the Git repository, or else the same as `folder`. Nothing for your home folder.
+    pub project: Option<PathBuf>,
     /// The program running in front, or `None` while the shell waits for a command.
     pub program: Option<String>,
 }
@@ -15,7 +17,8 @@ pub struct Info {
 pub fn info(terminal: &OwnedFd, shell: u32) -> Info {
     let folder = folder(shell);
     let branch = folder.as_deref().and_then(branch);
-    Info { folder, branch, program: program(terminal, shell) }
+    let project = folder.as_deref().and_then(project);
+    Info { folder, branch, project, program: program(terminal, shell) }
 }
 
 pub fn program(terminal: &OwnedFd, shell: u32) -> Option<String> {
@@ -65,6 +68,14 @@ fn label(args: &[String]) -> Option<String> {
         "agy" => "Antigravity".into(),
         name => name.chars().filter(|c| !c.is_control()).take(40).collect(),
     })
+}
+
+fn project(folder: &Path) -> Option<PathBuf> {
+    let home = std::env::home_dir();
+    // Some keep their settings in a repository that is their whole home folder.
+    let mut around = folder.ancestors().filter(|&folder| home.as_deref() != Some(folder));
+    let project = around.find(|folder| folder.join(".git").exists()).unwrap_or(folder);
+    (home.as_deref() != Some(project)).then(|| project.to_owned())
 }
 
 /// The branch name, or a short commit id when no branch is checked out. Reads `.git`
@@ -233,6 +244,9 @@ mod tests {
         assert_eq!(branch(&repo.join("src")).as_deref(), Some("fix/total"));
         assert_eq!(branch(&tree).as_deref(), Some("0123456"));
         assert_eq!(branch(&root), None);
+        assert_eq!(project(&repo.join("src")).as_deref(), Some(&*repo));
+        assert_eq!(project(&root).as_deref(), Some(&*root));
+        assert_eq!(std::env::home_dir().and_then(|home| project(&home)), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

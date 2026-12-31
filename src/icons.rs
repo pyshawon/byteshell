@@ -1,9 +1,9 @@
 //! Small one-colour pictures, drawn for this app. The ones for programs only hint at their logos.
 
 use gpui::prelude::*;
-use gpui::{Hsla, Rems, Svg, svg};
+use gpui::{Div, Hsla, Rems, Svg, div, svg};
 
-use crate::theme::{Theme, hsla};
+use crate::theme::{Theme, hsla, ui};
 
 macro_rules! lines {
     ($body:literal) => {
@@ -83,11 +83,18 @@ pub fn icon(picture: &'static str, size: Rems, color: Hsla) -> Svg {
     svg().data(picture.as_bytes()).flex_none().size(size).text_color(color)
 }
 
-/// The picture and colour for a program, by the name [`crate::process`] gives it.
-pub fn program(name: &str, theme: &Theme) -> (&'static str, Hsla) {
+/// A picture on a small rounded square of its colour, or with only a hint of that.
+pub fn tile(picture: &'static str, color: Hsla, is_bright: bool, theme: &Theme) -> Div {
+    let (back, front) = if is_bright { (color, hsla(theme.bg)) } else { (color.opacity(0.22), color) };
+    let tile = div().flex_none().size(ui(24.)).flex().items_center().justify_center();
+    tile.rounded(ui(7.)).bg(back).child(icon(picture, ui(16.), front))
+}
+
+/// The picture and colour for a program, by the name [`crate::process`] gives it. Most have the
+/// `plain` one.
+pub fn program(name: &str, plain: Hsla, theme: &Theme) -> (&'static str, Hsla) {
     // `npm run dev` is one name.
     let first = name.split_whitespace().next().unwrap_or_default();
-    let plain = hsla(theme.accent);
     match first {
         "Claude" => (CLAUDE, hsla(theme.claude())),
         "Codex" => (CODEX, hsla(theme.ink)),

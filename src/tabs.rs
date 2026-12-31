@@ -40,6 +40,12 @@ impl Tab {
         self.views().any(|own| own == view)
     }
 
+    /// With two sides, the one that waits for you is the one to know about.
+    pub fn speaker<'a>(&self, cx: &'a App) -> &'a TerminalView {
+        let waits = self.views().map(|view| view.read(cx)).find(|view| view.waiting);
+        waits.unwrap_or_else(|| self.pane.view.read(cx))
+    }
+
     /// The name you gave it, or what is in it.
     pub fn name(&self, cx: &App) -> String {
         let front = self.pane.view.read(cx);
@@ -83,10 +89,15 @@ impl Workspace {
         view.map(|view| (view.info.folder.clone(), view.size())).unwrap_or_default()
     }
 
-    /// Opens a tab in your home folder.
+    /// Opens a tab in your home folder, after all others.
     pub fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (_, size) = self.like_active(cx);
-        self.insert(TerminalView::start(None, size, cx), None, true, window, cx);
+        let view = TerminalView::start(None, size, cx);
+        if view.is_ok() {
+            // It has nothing to do with the active one, so it goes to the end.
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        self.insert(view, None, true, window, cx);
     }
 
     /// Opens a tab in the folder of the active one.
@@ -152,8 +163,8 @@ impl Workspace {
         let beside = beside.and_then(|beside| Some((self.place_of(beside)?, beside)));
         let index = match beside {
             Some((index, beside)) if self.tabs[index].other.is_none() => {
-                let (name, used) = (beside.read(cx).name.clone(), beside.read(cx).used);
-                view.update(cx, |view, _| (view.name, view.used) = (name, used));
+                let name = beside.read(cx).name.clone();
+                view.update(cx, |view, _| view.name = name);
                 (self.tabs[index].other, self.tabs[index].at_right) = (Some(pane), false);
                 index
             }
@@ -331,11 +342,10 @@ impl Workspace {
             for folder in tab.folders {
                 // It may be gone by now, and then it is your home folder.
                 let folder = folder.filter(|folder| folder.is_dir());
-                let used = folder.is_some();
                 self.active = self.tabs.len().saturating_sub(1);
                 let view = TerminalView::start(folder, Size::default(), cx);
                 if let Ok(view) = &view {
-                    view.update(cx, |view, _| (view.name, view.used) = (tab.name.clone(), used));
+                    view.update(cx, |view, _| view.name = tab.name.clone());
                 }
                 let first = view.as_ref().ok().cloned();
                 self.insert(view, beside.as_ref(), false, window, cx);

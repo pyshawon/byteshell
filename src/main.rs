@@ -33,15 +33,16 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClickEvent, Context, CursorStyle, Decorations, DragMoveEvent, Entity, ExternalPaths,
     FocusHandle, FontWeight, KeyBinding, KeyDownEvent, MenuItem, MouseButton, MouseDownEvent, Pixels,
-    PlatformDisplay, PlatformInput, Point, PromptLevel, QuitMode, Rems, ResizeEdge, Subscription,
-    TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions, actions, div, point, px, size,
+    PlatformDisplay, PlatformInput, Point, PromptLevel, QuitMode, Rems, ResizeEdge, ScrollHandle,
+    Subscription, TitlebarOptions, Window, WindowAppearance, WindowBounds, WindowOptions, actions, div,
+    point, px, size,
 };
 
 use config::{Config, ThemeChoice};
 use field::{FieldEvent, TextField};
 use files::DraggedFile;
 use finder::Finder;
-use icons::icon;
+use icons::{icon, tile};
 use menu::{Menu, item};
 use saved::SavedWindow;
 use server_form::ServerForm;
@@ -96,6 +97,7 @@ struct Workspace {
     splitting: bool,
     /// How often another terminal has come to the front.
     moves: usize,
+    tabs_scroll: ScrollHandle,
     folded: bool,
     /// A question is on screen, so a second one must not open over it.
     asking: bool,
@@ -143,6 +145,7 @@ impl Workspace {
             active: 0,
             splitting: false,
             moves: 0,
+            tabs_scroll: ScrollHandle::new(),
             folded: false,
             asking: false,
             settings: None,
@@ -185,6 +188,7 @@ impl Workspace {
         if index < self.tabs.len() {
             self.moves += 1;
             self.active = index;
+            self.tabs_scroll.scroll_to_item(index);
             self.settings = None;
             self.finder = None;
             self.finish_own(true, window, cx);
@@ -482,6 +486,7 @@ impl Workspace {
             .child(
                 div()
                     .id("tabs")
+                    .track_scroll(&self.tabs_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -758,23 +763,53 @@ impl Workspace {
             })
     }
 
+    /// The number that tells a tab from the ones above it that look the same, and the line under its
+    /// name. Which side is in front, or waits, changes all the time, so that has no part in the number.
+    fn tab_label(&self, index: usize, cx: &App) -> (Option<usize>, String) {
+        let place = |view: &TerminalView| {
+            let folder = view.info.folder.clone().unwrap_or_default();
+            // While something runs, the line below has only the end of the path.
+            match (&view.server, &view.info.program) {
+                (Some(server), _) => server.address(),
+                (None, Some(_)) => folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                (None, None) => process::short_path(&folder),
+            }
+        };
+        let key =
+            |tab: &Tab| (tab.name(cx), tab.views().map(|view| place(view.read(cx))).collect::<Vec<_>>());
+        let own = key(&self.tabs[index]);
+        let before = self.tabs[..index].iter().filter(|tab| key(tab) == own).count();
+        let view = self.tabs[index].speaker(cx);
+        let mut detail = describe(view).1;
+        // The same name in another place: only the folders around it tell them apart.
+        let is_idle = view.server.is_none() && view.info.program.is_none() && !view.waiting;
+        if is_idle && self.tabs.iter().map(key).any(|(name, places)| name == own.0 && places != own.1) {
+            detail = place(view);
+            if view.name.is_none() {
+                // The name has the last part already.
+                detail = detail.rsplit_once('/').map(|(around, _)| around.to_string()).unwrap_or_default();
+            }
+        }
+        ((before > 0).then_some(before + 1), detail)
+    }
+
     fn tab(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Look>().theme;
         let (ink, dim, wait) = (hsla(theme.ink), hsla(theme.dim), hsla(theme.wait));
+        let is_bright = cx.global::<Look>().config.bright_icons;
         let highlight = hsla(theme.active);
         let is_active = index == self.active;
         let tab = &self.tabs[index];
+        let view = tab.speaker(cx);
+        let (number, detail) = self.tab_label(index, cx);
         let name = tab.name(cx);
-        // With two sides, the one that waits for you is the one to know about.
-        let waits = tab.views().map(|view| view.read(cx)).find(|view| view.waiting);
-        let view = waits.unwrap_or_else(|| tab.pane.view.read(cx));
-        let detail = describe(view).1;
         let server = view.server.as_ref().map(|server| (hsla(theme.kind(server.kind)), !view.lost));
         let waiting = view.waiting;
+        let project = hsla(theme.project(view.info.project.as_deref()));
         let (picture, color) = match (&server, &view.info.program) {
             (Some((color, connected)), _) => (icons::SERVER, if *connected { *color } else { dim }),
-            (None, Some(program)) => icons::program(program, &theme),
-            (None, None) => (icons::SHELL, dim),
+            (None, Some(program)) => icons::program(program, project, &theme),
+            (None, None) => (icons::SHELL, project),
         };
         let renaming = self.renaming.as_ref().filter(|rename| tab.has(&rename.tab));
         let field = renaming.map(|rename| rename.field.clone());
@@ -787,7 +822,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(ui(11.))
-            .h(ui(48.))
+            .h(ui(44.))
             .pl_3()
             .pr_1()
             .rounded_lg()
@@ -807,18 +842,19 @@ impl Workspace {
                     this.tab_menu(event.position, index, window, cx);
                 }),
             )
-            .child(div().relative().flex_none().child(icon(picture, ui(18.), color)).when(
+            .child(div().relative().flex_none().child(tile(picture, color, is_bright, &theme)).when(
                 waiting,
                 |picture| {
                     // A dot at its corner: it has finished, or wants you.
                     picture.child(
                         div()
                             .absolute()
-                            .top(ui(-3.))
-                            .right(ui(-3.))
-                            .size(ui(9.))
+                            .top(ui(-5.))
+                            .right(ui(-5.))
+                            .size(ui(13.))
                             .rounded_full()
-                            .border_1()
+                            // Wide enough to stand out from a square of nearly the same colour.
+                            .border_2()
                             .border_color(hsla(if is_active { theme.active } else { theme.side }))
                             .bg(wait),
                     )
@@ -836,18 +872,28 @@ impl Workspace {
                         .child(match field {
                             Some(field) => field.into_any_element(),
                             None => div()
-                                .truncate()
+                                .flex()
+                                .gap(ui(5.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(name)
+                                .child(div().min_w_0().truncate().child(name))
+                                // By itself, so that a long name does not push it out.
+                                .children(number.map(|number| {
+                                    div().flex_none().text_color(dim).child(number.to_string())
+                                }))
                                 .into_any_element(),
                         })
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui(12.))
-                                .text_color(if waiting { wait } else { dim })
-                                .child(detail),
-                        ),
+                        .when(!detail.is_empty(), |text| {
+                            text.child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui(12.))
+                                    .line_height(ui(16.))
+                                    // The end of a path says more than its start.
+                                    .when(detail.contains('/'), |detail| detail.text_ellipsis_start())
+                                    .text_color(if waiting { wait } else { dim })
+                                    .child(detail),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1044,7 +1090,7 @@ fn side_name(view: &TerminalView) -> String {
     }
 }
 
-/// A tab's name and the smaller line under it.
+/// A tab's name and the smaller line under it, which is empty if there is nothing to add.
 fn describe(view: &TerminalView) -> (String, String) {
     if let Some(server) = &view.server {
         let detail = match () {
@@ -1055,6 +1101,8 @@ fn describe(view: &TerminalView) -> (String, String) {
         return (view.name.clone().unwrap_or_else(|| server.name.clone()), detail);
     }
     let path = view.info.folder.as_deref().map(process::short_path).unwrap_or_default();
+    // Not known yet, it is most likely that one too.
+    let is_home = path == "~" || path.is_empty();
     let folder = match path.rsplit('/').next() {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => "/".into(),
@@ -1064,17 +1112,19 @@ fn describe(view: &TerminalView) -> (String, String) {
             Some(program) if !view.waiting => format!("{program} in {folder}"),
             Some(_) => "Waiting for you".into(),
             None if view.waiting => "Finished".into(),
-            None => path,
+            None if is_home => String::new(),
+            None => folder,
         };
         return (name.clone(), detail);
     }
-    // Your home folder says nothing about what a tab is for, and neither does one you just opened.
-    let folder = if path == "~" || !view.used { "New terminal".into() } else { folder };
+    // Your home folder says nothing about what a tab is for.
+    let folder = if is_home { "New terminal".into() } else { folder };
     match &view.info.program {
         Some(program) if view.waiting => (program.clone(), "Waiting for you".into()),
         Some(program) => (program.clone(), format!("Running in {}", path.rsplit('/').next().unwrap_or("/"))),
         None if view.waiting => (folder, "Finished".into()),
-        None => (folder, path),
+        // The header has the whole path.
+        None => (folder, String::new()),
     }
 }
 

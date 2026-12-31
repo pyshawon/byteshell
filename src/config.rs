@@ -19,6 +19,8 @@ pub struct Config {
     pub font_size: f32,
     /// Of the text outside the terminal. All else there grows and shrinks with it.
     pub menu_size: f32,
+    /// The squares behind the pictures of the tabs have the full colour, not a hint of it.
+    pub bright_icons: bool,
     /// A shell to run instead of the login shell.
     pub shell: Option<String>,
     pub scrollback: usize,
@@ -65,6 +67,7 @@ impl Default for Config {
             font: font.into(),
             font_size: 13.,
             menu_size: 14.,
+            bright_icons: true,
             shell: None,
             scrollback: 10_000,
             prompt: "$".into(),
@@ -192,6 +195,7 @@ impl Config {
     fn switch(&mut self, name: &str) -> Option<&mut bool> {
         Some(match name {
             "option_as_meta" => &mut self.option_as_meta,
+            "bright_icons" => &mut self.bright_icons,
             "pin_input" => &mut self.pin_input,
             "copy_on_select" => &mut self.copy_on_select,
             "suggestions" => &mut self.suggestions,
