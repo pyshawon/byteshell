@@ -1,0 +1,31 @@
+[package]
+name = "byteshell"
+version = "0.1.0"
+edition = "2024"
+description = "A small, fast terminal with tabs in the sidebar"
+authors = ["Shaid Hasan Shawon"]
+license = "MIT"
+
+[dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+libc = "0.2"
+
+# Each system gets only the parts it needs.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
+# GPUI uses it already. It is named here because GPUI takes the icon of a window as its type.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

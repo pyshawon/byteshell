@@ -1,0 +1,47 @@
+# Pushing a tag such as v0.1.0 tests and builds the app for every system and puts the files in a
+# draft release. Nobody sees it until you publish it on GitHub.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+jobs:
+  # This runs the code of every library, so it may only read.
+  build:
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        # The older Ubuntu, so that it also runs on systems that are not brand new.
+        system: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libxkbcommon-x11-dev libwayland-dev
+      - run: cargo test --locked
+      - run: ./package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: dist/byteshell-*.*
+          if-no-files-found: error
+  release:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum byteshell-* > SHA256SUMS
+      - run: gh release create "$TAG" --verify-tag --draft --generate-notes --title "Byteshell $TAG" byteshell-* SHA256SUMS
