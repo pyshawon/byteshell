@@ -7,7 +7,8 @@ Thanks for helping! Bug reports, fixes and small improvements are welcome.
 Byteshell stays small on purpose. Please open an issue before you write a new feature, so you do not
 spend time on something that cannot be merged. These limits stay:
 
-- **No accounts, AI or telemetry.** The app never goes online by itself.
+- **No accounts, AI or telemetry.** Without your yes the app never goes online by itself, and then only to
+  ask GitHub for the newest version.
 - **Two themes:** Graphite and Paper.
 - **Few libraries.** A new one needs a very good reason; a little code of our own is usually better.
 - **Low memory use**, and nothing running when nothing happens.
@@ -34,9 +35,10 @@ The README says what you need to [build it](README.md#build-it-yourself). `cargo
 1. Fork the project and make a branch.
 2. Keep to one fix or feature, in simple, readable code.
 3. Add a test where one makes sense, and try the change in the app itself.
-4. Run these; both must pass without warnings:
+4. Run these; all must pass without warnings. GitHub runs them too, on Mac and Linux:
 
    ```
+   cargo fmt --check
    cargo test
    cargo clippy --all-targets -- -D warnings
    ```

@@ -26,7 +26,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y zsh build-essential pkg-config libfontconfig-dev libxkbcommon-x11-dev libwayland-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.system }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
+      # The tests do not need fast libraries, and those take most of the time to build.
+      - run: printf '[profile.dev.package."*"]\nopt-level = 0\n' >> ~/.cargo/config.toml
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+        env:
+          # Ubuntu's zsh would stop to ask about folders of GitHub's computers that anyone may write to.
+          skip_global_compinit: 1

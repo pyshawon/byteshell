@@ -109,13 +109,11 @@ impl Session {
         // desktop session already has it, and a login bash would skip `.bashrc`.
         let mut args = if cfg!(target_os = "macos") { vec!["-l".into()] } else { vec![] };
         let mut env = environment();
-        if config.prompt != "shell"
-            && let Err(error) = shorten_prompt(&shell, &config.prompt, &mut args, &mut env)
-        {
-            eprintln!("the prompt could not be set: {error}");
+        if let Err(error) = prepare(&shell, config, &mut args, &mut env) {
+            eprintln!("the prompt and aliases could not be set: {error}");
         }
         // Random, so that nothing you run can pretend to be the prompt. Only our scripts hide it again.
-        let mark = env.contains_key("BYTESHELL_PROMPT").then(|| {
+        let mark = env.get("BYTESHELL_PROMPT").is_some_and(|prompt| !prompt.is_empty()).then(|| {
             let mark = format!("byteshell-{:016x}:", RandomState::new().hash_one(0));
             env.insert("BYTESHELL_MARK".into(), mark.clone());
             mark
@@ -300,13 +298,18 @@ impl Drop for Session {
     }
 }
 
-/// Sets the prompt of zsh or bash, without changing any of your files. Other shells keep theirs.
-fn shorten_prompt(
+/// Gives zsh or bash the prompt and your aliases, without changing any of your files. Other shells
+/// start as usual.
+fn prepare(
     shell: &str,
-    prompt: &str,
+    config: &Config,
     args: &mut Vec<String>,
     env: &mut HashMap<String, String>,
 ) -> io::Result<()> {
+    let own_prompt = config.prompt == "shell";
+    if own_prompt && config.aliases.is_empty() {
+        return Ok(());
+    }
     let folder = config::folder().ok_or_else(|| io::Error::other("no home folder"))?;
     match shell.rsplit('/').next() {
         Some("zsh") => {
@@ -328,7 +331,11 @@ fn shorten_prompt(
         }
         _ => return Ok(()),
     }
-    env.insert("BYTESHELL_PROMPT".into(), prompt.into());
+    // Empty and not left out: the app may have been started from one of its own tabs.
+    let prompt = if own_prompt { String::new() } else { config.prompt.clone() };
+    env.insert("BYTESHELL_PROMPT".into(), prompt);
+    let aliases: Vec<_> = config.aliases.iter().map(|(name, command)| format!("{name}={command}")).collect();
+    env.insert("BYTESHELL_ALIASES".into(), aliases.join("\n"));
     Ok(())
 }
 
@@ -428,7 +435,8 @@ mod tests {
             let mut args = if cfg!(target_os = "macos") { vec!["-l".to_string()] } else { vec![] };
             let mut env = environment();
             env.insert("BYTESHELL_MARK".into(), "mark:".into());
-            shorten_prompt(&shell, "ok>", &mut args, &mut env).unwrap();
+            let config = Config { prompt: "ok>".into(), ..Default::default() };
+            prepare(&shell, &config, &mut args, &mut env).unwrap();
             env.insert("HOME".into(), home.to_string_lossy().into());
             env.insert("BYTESHELL_ZDOTDIR".into(), home.to_string_lossy().into());
             let options = tty::Options { shell: Some(Shell::new(shell, args)), env, ..Default::default() };
@@ -461,6 +469,49 @@ mod tests {
         fs::remove_dir_all(home).unwrap();
     }
 
+    /// Your aliases win over those in your own files, also with the shell's own prompt.
+    #[test]
+    fn aliases() {
+        let home = std::env::temp_dir().join(format!("byteshell-alias-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        for name in [".zshrc", ".bash_profile", ".bashrc"] {
+            fs::write(home.join(name), "set -u; alias hi='echo old'; PS1='own> '; precmd_functions=()\n")
+                .unwrap();
+        }
+        let alias = |name: &str, command: &str| (name.to_string(), command.to_string());
+        let aliases = vec![
+            alias("hi", "echo \"n  $((1))w\" 'a=b'"),
+            alias("t", "true; echo two"),
+            alias("local", "echo no"),
+            alias("case", "echo no"),
+        ];
+        for (name, prompt) in [("zsh", "ok>"), ("zsh", "shell"), ("bash", "ok>"), ("bash", "shell")] {
+            let shell = format!("/bin/{name}");
+            if !fs::exists(&shell).unwrap() {
+                continue;
+            }
+            let config = Config { prompt: prompt.into(), aliases: aliases.clone(), ..Default::default() };
+            let mut args = if cfg!(target_os = "macos") { vec!["-l".to_string()] } else { vec![] };
+            let mut env = environment();
+            prepare(&shell, &config, &mut args, &mut env).unwrap();
+            env.insert("HOME".into(), home.to_string_lossy().into());
+            env.insert("BYTESHELL_ZDOTDIR".into(), home.to_string_lossy().into());
+            let options = tty::Options { shell: Some(Shell::new(shell, args)), env, ..Default::default() };
+            let (session, mut events) = Session::run(&options, &Config::default(), Size::default()).unwrap();
+            let shown = if prompt == "shell" { "own>" } else { prompt };
+            wait(&format!("{name} {shown}"), || text(&session).contains(shown));
+            session.write(&b"hi; t; echo \"[${BYTESHELL_ALIASES-}]\"\n"[..]);
+            for wanted in ["n  1w a=b", "two", "[]"] {
+                wait(&format!("{name} {prompt}: {wanted}"), || {
+                    text(&session).lines().any(|line| line.trim_end() == wanted)
+                });
+            }
+            session.write(&b"exit\n"[..]);
+            wait_for_exit(&mut events);
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
     /// The prompt has to win over a theme or hook in your own files, from the first line on.
     #[test]
     fn prompts_win_over_your_own() {
@@ -481,7 +532,8 @@ mod tests {
             }
             let mut args = if cfg!(target_os = "macos") { vec!["-l".to_string()] } else { vec![] };
             let mut env = HashMap::new();
-            shorten_prompt(&shell, "ok>", &mut args, &mut env).unwrap();
+            let config = Config { prompt: "ok>".into(), ..Default::default() };
+            prepare(&shell, &config, &mut args, &mut env).unwrap();
             env.insert("HOME".into(), home.to_string_lossy().into());
             env.insert("BYTESHELL_ZDOTDIR".into(), home.to_string_lossy().into());
             let options = tty::Options { shell: Some(Shell::new(shell, args)), env, ..Default::default() };

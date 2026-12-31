@@ -3,8 +3,18 @@
 # Byteshell
 
 A small terminal for Mac and Linux. Tabs and your SSH servers in a sidebar, two themes, and
-nothing else: no accounts, no AI, no telemetry. It never goes online by itself; only the
-servers you open are connected to, with your system's own `ssh` and `sftp`.
+nothing else: no accounts, no AI, no telemetry. It only connects to the servers you open, with your
+system's own `ssh` and `sftp`, and to GitHub to look for a new version if you say yes to that.
+
+![Byteshell with two terminals side by side](assets/screenshot-dark.png)
+
+<details>
+<summary>More pictures</summary>
+
+![Searching the output, in the light theme](assets/screenshot-find.png)
+![The page with your aliases in the settings](assets/screenshot-aliases.png)
+
+</details>
 
 ## Install
 
@@ -57,6 +67,16 @@ cd byteshell
 - **Only the program**, without an icon or a menu entry: `cargo build --release`, then run
   `target/release/byteshell`.
 
+### Update
+
+On its first start, Byteshell asks whether it may look for a new version once a day. If there is one, a
+note in the sidebar says so. **Update** downloads it, checks that it arrived whole and puts it in the place
+of the old one; **Restart** then starts it with the same tabs. You do not have to remove anything, and on
+a Mac the new version opens without the warning. Settings, About has a button to look at any time.
+
+It asks GitHub only for the number of the newest version. If you built Byteshell yourself on Linux and
+keep it somewhere else than `~/.local/bin`, it shows you the download page instead.
+
 ### Remove
 
 - **Mac:** delete `Byteshell.app`.
@@ -73,6 +93,8 @@ app first.
 |---|---|---|
 | New window | Cmd+N | Ctrl+Shift+N |
 | New tab, close tab | Cmd+T, Cmd+W | Ctrl+Shift+T, Ctrl+Shift+W |
+| Split view, or go to the other side | Cmd+D | Ctrl+Shift+D |
+| Find | Cmd+F | Ctrl+Shift+F |
 | Rename the tab | Cmd+R, or double-click it | Ctrl+Shift+R, or double-click it |
 | Go to a tab (9 is the last) | Cmd+1..9 | Alt+1..9 |
 | Next, previous tab | Ctrl+Tab, Ctrl+Shift+Tab | the same |
@@ -88,6 +110,19 @@ A new tab is called "New terminal" until you go to a folder or run something, an
 after that. A tab you rename keeps its name until it closes; rename it to nothing to get the
 automatic one back. The picture shows what runs in it, such as Claude Code, Docker or a server, and
 an orange dot means it has finished or wants you. Closing the last tab opens a new one.
+
+Split view puts a second terminal beside the first, in the same tab. Click the other side or press the
+same keys to go there, drag the line between them, and close one side as you would close a tab.
+
+The next start has the same tabs again, with their names and folders. What ran in them is not started
+again, and neither are connections to servers. You can turn this off in the settings.
+
+While you are in another app, a notification tells you that a command of more than 10 seconds has
+finished, or that a program such as Claude Code waits for you. A click on it takes you to that tab. The
+Mac asks once if Byteshell may do this. It can be turned off in the settings too.
+
+Find looks through the history as well. Enter goes up to the next match and Shift+Enter down. Capital
+letters only count if you type one.
 
 Each window has its own tabs. A new one is also in the right-click menu of the app in the Dock. The
 app ends when you close its last window.
@@ -143,6 +178,11 @@ those makes it your own, so you can mark it as production. Production servers ha
 
 Plain FTP is left out, because it sends passwords and files unencrypted.
 
+## Aliases
+
+Settings, Aliases has short commands of your own, such as `cl` for `claude` or `gs` for `git status`. They
+work in new tabs, in zsh and bash on this computer, and your shell's own files are not changed.
+
 ## Settings
 
 Press Cmd+, (Ctrl+, on Linux). Choices are saved in `~/.config/byteshell/config`,
@@ -155,7 +195,7 @@ font = Menlo
 font_size = 13
 # shown before each command in zsh and bash; any text, or "shell" to keep your own prompt
 prompt = $
-# lines kept per tab
+# lines kept per tab, up to 200000; a full 10000 take about 30 MB of memory
 scrollback = 10000
 shell = /bin/zsh
 # whether Option (Alt) works as Meta; off on a Mac, on for Linux
@@ -168,6 +208,14 @@ pin_input = true
 copy_on_select = false
 # suggest the rest of a command while you type
 suggestions = true
+# say when something is done while you are in another app
+notify = true
+# start with the tabs of last time
+reopen_tabs = true
+# look for a new version once a day; asked at the first start
+check_updates = false
+# short commands, one a line
+alias gs = git status
 # how wide the sidebar and the files are
 sidebar_width = 236
 files_width = 300

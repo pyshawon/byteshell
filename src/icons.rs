@@ -27,10 +27,12 @@ pub const FILE: &str =
     lines!(r#"<path d="M13.5 3.5h-6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-10zM13.5 3.5v5h5"/>"#);
 pub const LINK: &str = lines!(r#"<path d="M8 16l8.5-8.5M9.5 7.5h7v7"/>"#);
 pub const PLUS: &str = lines!(r#"<path d="M12 5.5v13M5.5 12h13"/>"#);
+pub const SPLIT: &str = lines!(r#"<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M12 5v14"/>"#);
 pub const CLOSE: &str = lines!(r#"<path d="M7 7l10 10M17 7L7 17"/>"#);
 pub const MINIMIZE: &str = lines!(r#"<path d="M6.5 12h11"/>"#);
 pub const MAXIMIZE: &str = lines!(r#"<rect x="7" y="7" width="10" height="10" rx="1.5"/>"#);
 pub const UP: &str = lines!(r#"<path d="M12 19V5.5M6 11.5l6-6 6 6"/>"#);
+pub const DOWN: &str = lines!(r#"<path d="M12 5v13.5M6 12.5l6 6 6-6"/>"#);
 pub const RELOAD: &str = lines!(r#"<path d="M19 12a7 7 0 1 1-2.2-5.1M19.5 4v4h-4"/>"#);
 pub const OPENED: &str = lines!(r#"<path d="M6 9.5l6 6 6-6"/>"#);
 pub const CLOSED: &str = lines!(r#"<path d="M9.5 6l6 6-6 6"/>"#);

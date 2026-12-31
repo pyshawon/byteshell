@@ -14,6 +14,7 @@ use crate::icons::{self, icon};
 use crate::menu::item;
 use crate::server_form::{FormEvent, ServerForm};
 use crate::servers::{self, Login, Server};
+use crate::tabs::Tab;
 use crate::theme::{Theme, hsla};
 use crate::view::{Look, TerminalView};
 use crate::{MAC, Workspace, workspaces};
@@ -63,18 +64,30 @@ impl Workspace {
         });
     }
 
-    pub fn connect(&mut self, server: Server, window: &mut Window, cx: &mut Context<Self>) {
+    /// Connects in a new tab, or `beside` another terminal.
+    pub fn connect(
+        &mut self,
+        server: Server,
+        beside: Option<Entity<TerminalView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let login = sign_in(&server, cx);
         cx.spawn_in(window, async move |this, cx| {
             let login = login.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if beside.is_some() {
+                    this.splitting = false;
+                }
                 let size = this.active_view().map(|view| view.read(cx).size()).unwrap_or_default();
                 // You may be typing somewhere else by now, and that must not end up on the server.
                 let elsewhere = this.finder.is_some()
                     || this.form.is_some()
                     || this.settings.is_some()
-                    || this.renaming.is_some();
-                this.insert(TerminalView::connect(server, login, size, cx), !elsewhere, window, cx);
+                    || this.renaming.is_some()
+                    || this.active_view().is_some_and(|view| view.read(cx).is_searching(window, cx));
+                let view = TerminalView::connect(server, login, size, cx);
+                this.insert(view, beside.as_ref(), !elsewhere, window, cx);
             });
         })
         .detach();
@@ -104,14 +117,19 @@ impl Workspace {
 
     pub fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        tab.files = match tab.files {
+        // Otherwise they would come back with the other side.
+        if let Some(other) = tab.other.as_mut().filter(|_| tab.pane.files.is_some()) {
+            other.files = None;
+        }
+        let pane = &mut tab.pane;
+        pane.files = match pane.files {
             Some(_) => None,
             None => {
-                let view = tab.view.read(cx);
+                let view = pane.view.read(cx);
                 let (local, folder) = (view.server.is_none(), view.info.folder.clone());
-                let terminal = tab.view.downgrade();
+                let terminal = pane.view.downgrade();
                 let files = cx.new(|cx| Files::new(terminal, local, folder, window, cx));
-                let view = tab.view.clone();
+                let view = pane.view.clone();
                 let events = cx.subscribe_in(&files, window, move |this, files, event, window, cx| {
                     this.on_files(&view, files, event, window, cx);
                 });
@@ -187,10 +205,10 @@ impl Workspace {
 
     /// Files dropped on a server's terminal.
     pub fn upload(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.get(self.active).is_some_and(|tab| tab.files.is_none()) {
+        if self.tabs.get(self.active).is_some_and(|tab| tab.pane.files.is_none()) {
             self.toggle_files(window, cx);
         }
-        let files = self.tabs.get(self.active).and_then(|tab| tab.files.as_ref());
+        let files = self.tabs.get(self.active).and_then(|tab| tab.pane.files.as_ref());
         if let Some(files) = files.map(|(files, _)| files.clone()) {
             files.update(cx, |files, cx| files.upload(paths.paths().to_vec(), window, cx));
         }
@@ -204,14 +222,14 @@ impl Workspace {
             return self.close_front(window, cx);
         }
         self.settings = None;
-        self.finish_prompt(true, window, cx);
+        self.finish_own(true, window, cx);
         self.finish_rename(true, cx);
         let servers = self.servers.clone();
         let finder = cx.new(|cx| Finder::new(servers, window, cx));
         let events = cx.subscribe_in(&finder, window, |this, _, event, window, cx| {
             this.close_front(window, cx);
             if let FinderEvent::Picked(server) = event {
-                this.connect(server.clone(), window, cx);
+                this.connect(server.clone(), None, window, cx);
             }
         });
         self.finder = Some((finder, events));
@@ -224,7 +242,7 @@ impl Workspace {
         }
         self.settings = None;
         self.finder = None;
-        self.finish_prompt(true, window, cx);
+        self.finish_own(true, window, cx);
         self.finish_rename(true, cx);
         let form = cx.new(|cx| ServerForm::new(server, window, cx));
         let events = cx.subscribe_in(&form, window, |this, _, event, window, cx| match event {
@@ -341,8 +359,8 @@ impl Workspace {
     /// Tabs already open get the new name and colour now. They are still connected to the old
     /// address, so they keep showing that until they reconnect.
     fn update_tabs(&mut self, server: &Server, cx: &mut Context<Self>) {
-        for tab in &self.tabs {
-            tab.view.update(cx, |view, _| {
+        for view in self.tabs.iter().flat_map(Tab::views) {
+            view.update(cx, |view, _| {
                 let Some(old) = view.server.as_mut() else { return };
                 // One from ssh's settings has just become this one.
                 if old.from_ssh && old.host == server.host {
@@ -492,7 +510,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     // Two clicks are meant as one, so they do not open two tabs.
                     if event.click_count() < 2 {
-                        this.connect(to_connect.clone(), window, cx);
+                        this.connect(to_connect.clone(), None, window, cx);
                     }
                 }))
                 .on_mouse_down(
@@ -501,7 +519,7 @@ impl Workspace {
                         let (connect, edit) = (to_choose.clone(), to_choose.clone());
                         let items = vec![
                             item("Connect in a new tab", "", true, move |this, window, cx| {
-                                this.connect(connect.clone(), window, cx);
+                                this.connect(connect.clone(), None, window, cx);
                             }),
                             item("Edit…", "", true, move |this, window, cx| {
                                 this.open_form(Some(edit.clone()), window, cx);

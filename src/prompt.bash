@@ -18,6 +18,21 @@ elif [ -r ~/.bashrc ]; then
 fi
 unset BYTESHELL_LOGIN
 
+# Yours come last: bash would also use them in what it still has to read here.
+_byteshell_alias() {
+  local each
+  while IFS= read -r each; do
+    [ -z "$each" ] || alias -- "$each"
+  done <<< "${BYTESHELL_ALIASES-}"
+  unset BYTESHELL_ALIASES
+  unset -f _byteshell_alias
+}
+# You may want to keep your own prompt.
+if [ -z "${BYTESHELL_PROMPT-}" ]; then
+  _byteshell_alias
+  return 0
+fi
+
 # The first command keeps the status before your own commands can change it, and the last one
 # sets the prompt after them. Red if the last command failed.
 _byteshell_status() {
@@ -48,3 +63,4 @@ case $(declare -p PROMPT_COMMAND) in
 esac
 # A bash started from this one does not know these functions.
 export -n PROMPT_COMMAND
+_byteshell_alias

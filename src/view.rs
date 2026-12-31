@@ -1,5 +1,7 @@
 //! The terminal area: drawing the screen, and typing, clicking and scrolling in it.
 
+mod find;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -48,6 +50,8 @@ impl Global for Look {}
 pub enum TabEvent {
     /// The name, folder, branch or status changed.
     Changed,
+    /// Something is done or needs you, and this says what.
+    Wants(String),
     /// The shell has exited.
     Closed,
     /// You asked to connect to the server again.
@@ -95,6 +99,9 @@ const LINK_BOX: Pixels = px(32.);
 /// everything again.
 const REST: Duration = Duration::from_millis(120);
 
+/// What takes less than this is over before you turn to something else.
+const LONG: Duration = Duration::from_secs(10);
+
 /// The strip at the right edge for the scrollbar.
 const GUTTER: Pixels = px(12.);
 
@@ -115,6 +122,8 @@ pub struct TerminalView {
     pub name: Option<String>,
     /// The program finished or rang the bell while you were looking elsewhere.
     pub waiting: bool,
+    /// Since when a program has been in front.
+    since: Option<Instant>,
     /// The program's title says it is busy.
     working: bool,
     /// How far the view sits between two lines, in pixels. This makes scrolling smooth.
@@ -132,6 +141,9 @@ pub struct TerminalView {
     composing: String,
     layout: Option<Layout>,
     link: Option<Link>,
+    find: Option<find::Find>,
+    /// What you last searched for.
+    searched: String,
     /// The cell last looked at for a link.
     looked_at: Option<GridPoint>,
     looking: Option<Task<()>>,
@@ -291,6 +303,7 @@ impl TerminalView {
                 started: Instant::now(),
                 name: None,
                 waiting: false,
+                since: None,
                 working: false,
                 offset: px(0.),
                 wheel: px(0.),
@@ -302,6 +315,8 @@ impl TerminalView {
                 composing: String::new(),
                 layout: None,
                 link: None,
+                find: None,
+                searched: String::new(),
                 looked_at: None,
                 looking: None,
                 wanted: None,
@@ -364,16 +379,13 @@ impl TerminalView {
             }
             Event::Title(title) => {
                 let busy = is_busy(&title);
-                if self.working && !busy {
-                    self.waiting = true;
-                    cx.emit(TabEvent::Changed);
+                if std::mem::replace(&mut self.working, busy) && !busy {
+                    self.wait(true, cx);
                 }
-                self.working = busy;
             }
             Event::ResetTitle => self.working = false,
             Event::Bell => {
-                self.waiting = true;
-                cx.emit(TabEvent::Changed);
+                self.wait(true, cx);
             }
             Event::PtyWrite(text) => self.session.write(text.into_bytes()),
             Event::ColorRequest(index, reply) => {
@@ -401,6 +413,20 @@ impl TerminalView {
         }
     }
 
+    /// Shows that this terminal waits for you, and says so once if it should `tell` you.
+    fn wait(&mut self, tell: bool, cx: &mut Context<Self>) {
+        let is_new = !std::mem::replace(&mut self.waiting, true);
+        if tell && is_new {
+            let who = self.server.as_ref().map(|server| &server.name).or(self.info.program.as_ref());
+            cx.emit(TabEvent::Wants(match who {
+                Some(who) => format!("{who} is waiting for you"),
+                None => "Waiting for you".into(),
+            }));
+        }
+        // If this tab is in view, the window clears it again.
+        cx.emit(TabEvent::Changed);
+    }
+
     /// Looks at the folder, branch and program shortly after output, and never while idle.
     pub fn check_soon(&mut self, cx: &mut Context<Self>) {
         // A server's folders and programs cannot be seen from here.
@@ -422,10 +448,20 @@ impl TerminalView {
                     this.used |= info.program.is_some() || info.folder != this.info.folder;
                     if info.program != this.info.program {
                         this.working = false;
-                        // If this tab is in view, the window clears it again.
-                        this.waiting = info.program.is_none();
+                        this.waiting = false;
                     }
+                    let ended = this.info.program.take().filter(|_| info.program.is_none());
                     this.info = info;
+                    if let Some(ended) = ended {
+                        let took = this.since.take().map_or(Duration::ZERO, |since| since.elapsed());
+                        this.wait(false, cx);
+                        if took > LONG {
+                            cx.emit(TabEvent::Wants(format!("{ended} has finished")));
+                        }
+                    }
+                    if this.info.program.is_some() {
+                        this.since.get_or_insert_with(Instant::now);
+                    }
                     cx.emit(TabEvent::Changed);
                 }
                 cx.emit(TabEvent::Ran);
@@ -483,6 +519,11 @@ impl TerminalView {
     /// The shell ended as soon as it began, so another one would do the same.
     pub fn failed(&self) -> bool {
         self.server.is_none() && self.helpers.is_none() && self.started.elapsed() < Duration::from_secs(3)
+    }
+
+    /// A shell that you have used, or that has run for longer than a broken one would.
+    pub fn works(&self) -> bool {
+        self.server.is_none() && (self.helpers.is_some() || self.started.elapsed() >= Duration::from_secs(3))
     }
 
     pub fn has_selection(&self) -> bool {
@@ -1099,7 +1140,11 @@ impl TerminalView {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // It also hears the keys of the search field.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         if self.lost && event.keystroke.key == "enter" {
             cx.emit(TabEvent::Reconnect);
             return cx.stop_propagation();
@@ -1251,6 +1296,7 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::on_scroll))
             .child(Screen { view: cx.entity() })
             .children(self.link_choices(cx))
+            .children(self.find_bar(cx))
             .children(self.server.as_ref().filter(|_| self.lost).map(|server| {
                 div()
                     .id("lost")
@@ -1496,6 +1542,8 @@ struct See<'a> {
     cursor_columns: Range<usize>,
     page: Rgb,
     link: Option<(GridPoint, GridPoint)>,
+    /// While you search, what is found.
+    found: Option<Vec<(GridPoint, GridPoint)>>,
 }
 
 #[derive(Clone)]
@@ -1533,7 +1581,18 @@ impl Painter {
         let page = self.theme.resolve(Color::Named(NamedColor::Background), content.colors);
         let cursor = content.cursor;
         let wide = screen.grid()[cursor.point].flags.contains(Flags::WIDE_CHAR);
+        let search = view.find.as_mut().and_then(|find| find.search.as_mut());
+        let found = search.map(|search| {
+            let rows = screen.screen_lines() as i32;
+            let mut found = find::matches(&screen, search, -1 - shown, rows - 1 - shown);
+            if let Some(pinned) = layout.pinned {
+                let top = (pinned.top as i32).max(rows - shown);
+                found.extend(find::matches(&screen, search, top, (pinned.top + pinned.rows) as i32 - 1));
+            }
+            found
+        });
         let see = See {
+            found,
             screen: &screen,
             colors: content.colors,
             selection: content.selection,
@@ -1617,9 +1676,11 @@ impl Painter {
     }
 
     fn row(&self, line: Line, y: Pixels, see: &See, window: &Window, frame: &mut Layer) {
-        let See { screen, colors, selection, cursor, cursor_columns, page, link } = see;
+        let See { screen, colors, selection, cursor, cursor_columns, page, link, found } = see;
         let (grid, page) = (screen.grid(), *page);
         let solid_cursor = self.focused && cursor.shape == CursorShape::Block;
+        let in_line = found.iter().flatten().filter(|(start, end)| (start.line..=end.line).contains(&line));
+        let in_line: Vec<_> = in_line.collect();
         let mut run: Option<Run> = None;
         let mut band: Option<(usize, usize, Rgb)> = None;
 
@@ -1632,7 +1693,13 @@ impl Painter {
                 std::mem::swap(&mut fg, &mut bg);
             }
             if selection.is_some_and(|selection| selection.contains(here)) {
-                bg = self.theme.selection;
+                // The match you are at stands out from the others.
+                (fg, bg) = match found {
+                    Some(_) => (theme::readable(self.theme.bg, self.theme.wait), self.theme.wait),
+                    None => (fg, self.theme.selection),
+                };
+            } else if in_line.iter().any(|(start, end)| (*start..=*end).contains(&here)) {
+                bg = theme::mix(page, self.theme.wait, 0.35);
             }
             if solid_cursor && line == cursor.point.line && cursor_columns.contains(&column) {
                 (fg, bg) = (page, self.theme.accent);

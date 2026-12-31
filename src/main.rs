@@ -1,5 +1,6 @@
 //! A small terminal: tabs in a sidebar, two themes, and nothing else.
 
+mod aliases;
 mod boxes;
 mod config;
 mod field;
@@ -13,13 +14,16 @@ mod process;
 #[cfg(target_os = "linux")]
 mod question;
 mod reflow;
+mod saved;
 mod server_form;
 mod server_list;
 mod servers;
 mod session;
 mod settings;
 mod suggest;
+mod tabs;
 mod theme;
+mod updates;
 mod view;
 
 use std::rc::Rc;
@@ -35,16 +39,17 @@ use gpui::{
 
 use config::{Config, ThemeChoice};
 use field::{FieldEvent, TextField};
-use files::{DraggedFile, Files};
+use files::DraggedFile;
 use finder::Finder;
 use icons::icon;
 use menu::{Menu, item};
+use saved::SavedWindow;
 use server_form::ServerForm;
 use servers::{Kind, Server};
-use session::Size;
 use settings::Page;
+use tabs::Tab;
 use theme::{GRAPHITE, PAPER, Theme, hsla};
-use view::{Look, TabEvent, TerminalView};
+use view::{Look, TerminalView};
 
 actions!(
     terminal,
@@ -52,6 +57,7 @@ actions!(
         NewWindow,
         NewTab,
         CloseTab,
+        SplitTab,
         RenameTab,
         NextTab,
         PreviousTab,
@@ -63,6 +69,7 @@ actions!(
         Copy,
         Paste,
         Clear,
+        Find,
         Bigger,
         Smaller,
         DefaultSize,
@@ -75,13 +82,6 @@ const MAC: bool = cfg!(target_os = "macos");
 
 const HEADER: Pixels = px(44.);
 
-struct Tab {
-    view: Entity<TerminalView>,
-    /// The files beside it, while they are shown.
-    files: Option<(Entity<Files>, Subscription)>,
-    _events: [Subscription; 2],
-}
-
 struct Rename {
     tab: Entity<TerminalView>,
     field: Entity<TextField>,
@@ -92,6 +92,8 @@ struct Rename {
 struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
+    /// A second connection for this tab is on its way.
+    splitting: bool,
     folded: bool,
     /// A question is on screen, so a second one must not open over it.
     asking: bool,
@@ -105,11 +107,14 @@ struct Workspace {
     saving: Option<gpui::Task<()>>,
     /// The window's name, which the Dock lists.
     title: String,
+    /// Its tabs as they were last saved.
+    remembered: SavedWindow,
     menu: Option<Menu>,
     /// Has the keyboard when there is no tab, so shortcuts still work.
     focus: FocusHandle,
-    /// The field for a prompt of your own, while you type it.
-    prompt_field: Option<(Entity<TextField>, Subscription)>,
+    /// The field for a value of your own, while you type it, and the setting it is for.
+    own_value: Option<(&'static str, Entity<TextField>, Subscription)>,
+    new_alias: Option<aliases::NewAlias>,
     renaming: Option<Rename>,
     servers: Vec<Server>,
     form: Option<(Entity<ServerForm>, Subscription)>,
@@ -118,7 +123,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(saved: Option<SavedWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| set_theme(window, cx));
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -134,6 +139,7 @@ impl Workspace {
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
+            splitting: false,
             folded: false,
             asking: false,
             settings: None,
@@ -143,103 +149,28 @@ impl Workspace {
             files_width: config.files_width,
             saving: None,
             title: String::new(),
+            remembered: SavedWindow::default(),
             menu: None,
             focus: cx.focus_handle(),
-            prompt_field: None,
+            own_value: None,
+            new_alias: None,
             renaming: None,
             servers: Vec::new(),
             form: None,
             finder: None,
             _window: [appearance, activation],
         };
-        workspace.add_tab(window, cx);
+        if let Some(saved) = saved {
+            workspace.reopen(saved, window, cx);
+        }
+        if workspace.tabs.is_empty() {
+            workspace.add_tab(window, cx);
+        }
         match servers::load() {
             Ok(servers) => workspace.show_servers(servers),
             Err(error) => workspace.tell("Your servers could not be read", &error.to_string(), window, cx),
         }
         workspace
-    }
-
-    fn active_view(&self) -> Option<&Entity<TerminalView>> {
-        self.tabs.get(self.active).map(|tab| &tab.view)
-    }
-
-    fn with_active<R>(
-        &self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut TerminalView, &mut Context<TerminalView>) -> R,
-    ) -> Option<R> {
-        self.active_view().cloned().map(|view| view.update(cx, f))
-    }
-
-    fn add_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (folder, size) = match self.active_view() {
-            Some(view) => {
-                let view = view.read(cx);
-                (view.info.folder.clone(), view.size())
-            }
-            None => (None, Size::default()),
-        };
-        self.insert(TerminalView::start(folder, size, cx), true, window, cx);
-    }
-
-    fn insert(
-        &mut self,
-        view: std::io::Result<Entity<TerminalView>>,
-        show: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match view {
-            Ok(view) => {
-                let events = cx.subscribe_in(&view, window, |this, view, event, window, cx| {
-                    let Some(index) = this.tabs.iter().position(|tab| tab.view == *view) else {
-                        return;
-                    };
-                    match event {
-                        TabEvent::Closed => {
-                            let failed = view.read(cx).failed() && this.tabs.len() == 1;
-                            if failed {
-                                // A new tab would end the same way, again and again.
-                                this.tabs.clear();
-                                this.focus_terminal(window, cx);
-                                let why = "Check its startup files, or \"shell\" in the settings file.";
-                                return this.tell("The shell ended as soon as it started", why, window, cx);
-                            }
-                            this.remove_tab(index, window, cx);
-                        }
-                        TabEvent::Reconnect => this.reconnect(view.clone(), window, cx),
-                        TabEvent::Menu(at) => this.terminal_menu(*at, view, cx),
-                        TabEvent::Ran => {
-                            let files = this.tabs[index].files.as_ref().map(|(files, _)| files.clone());
-                            if let Some(files) = files.filter(|files| files.read(cx).local) {
-                                let folder = view.read(cx).info.folder.clone();
-                                files.update(cx, |files, cx| files.follow(folder, window, cx));
-                            }
-                        }
-                        TabEvent::Changed => {
-                            if index == this.active && window.is_window_active() {
-                                view.update(cx, |view, _| view.waiting = false);
-                            }
-                            cx.notify();
-                        }
-                    }
-                });
-                // Clicking in the terminal keeps the name being typed.
-                let focus = view.read(cx).focus.clone();
-                let focused = cx.on_focus(&focus, window, |this, _, cx| this.finish_rename(true, cx));
-                let index = (self.active + 1).min(self.tabs.len());
-                self.tabs.insert(index, Tab { view, files: None, _events: [events, focused] });
-                if show {
-                    self.select(index, window, cx);
-                }
-                cx.notify();
-            }
-            Err(error) => {
-                self.tell("The tab could not be opened", &error.to_string(), window, cx);
-                self.focus_terminal(window, cx);
-            }
-        }
     }
 
     fn tell(&self, problem: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,7 +183,7 @@ impl Workspace {
             self.active = index;
             self.settings = None;
             self.finder = None;
-            self.finish_prompt(true, window, cx);
+            self.finish_own(true, window, cx);
             self.finish_rename(true, cx);
             self.look_at_active(cx);
             self.focus_terminal(window, cx);
@@ -272,7 +203,7 @@ impl Workspace {
         self.select(index, window, cx);
         let Some(tab) = self.active_view().cloned() else { return };
         self.folded = false;
-        let before = describe(tab.read(cx)).0;
+        let before = self.tabs[index].name(cx);
         let field = cx.new(|cx| TextField::new(before.clone(), cx));
         let focus = field.read(cx).focus.clone();
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
@@ -289,7 +220,11 @@ impl Workspace {
         let name = rename.field.read(cx).value();
         // An unchanged automatic name stays automatic.
         if keep && name.as_ref() != Some(&rename.before) {
-            rename.tab.update(cx, |tab, _| tab.name = name);
+            // Both sides get it, so it stays when one of them closes.
+            let tab = self.place_of(&rename.tab).map(|index| &self.tabs[index]);
+            for view in tab.into_iter().flat_map(Tab::views) {
+                view.update(cx, |view, _| view.name = name.clone());
+            }
         }
         cx.notify();
     }
@@ -305,11 +240,13 @@ impl Workspace {
     }
 
     fn look_at_active(&mut self, cx: &mut Context<Self>) {
-        self.with_active(cx, |view, cx| {
-            view.waiting = false;
-            // The branch may have been changed by another app.
-            view.check_soon(cx);
-        });
+        for view in self.tabs.get(self.active).into_iter().flat_map(Tab::views) {
+            view.update(cx, |view, cx| {
+                view.waiting = false;
+                // The branch may have been changed by another app.
+                view.check_soon(cx);
+            });
+        }
     }
 
     fn step(&mut self, by: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,65 +255,49 @@ impl Workspace {
         }
     }
 
-    fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            // Only closing the window ends the app.
-            return self.add_tab(window, cx);
-        }
-        if index == self.active {
-            return self.select(index.min(self.tabs.len() - 1), window, cx);
-        }
-        // Another tab closed, so the keyboard stays where it is.
-        if index < self.active {
-            self.active -= 1;
-        }
-        cx.notify();
-    }
-
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.tabs.get(index).map(|tab| tab.view.clone()) else { return };
-        let Some(program) = view.read(cx).job() else {
-            return self.remove_tab(index, window, cx);
-        };
-        let detail = match view.read(cx).server {
-            Some(_) => format!("You are still connected to {program}."),
-            None => format!("{program} is still running and will be stopped."),
-        };
-        self.ask("Close this tab?", &detail, "Close", window, cx, move |this, window, cx| {
-            // Other tabs may have opened or closed while the question was on screen.
-            if let Some(index) = this.tabs.iter().position(|tab| tab.view == view) {
-                this.remove_tab(index, window, cx);
-            }
-        });
-    }
-
     /// What closing this window would stop.
     fn running(&self, cx: &App) -> Vec<String> {
-        self.tabs.iter().filter_map(|tab| tab.view.read(cx).job()).collect()
+        self.tabs.iter().flat_map(Tab::views).filter_map(|view| view.read(cx).job()).collect()
     }
 
     /// The app ends with its last window.
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self.running(cx);
+        let mut running = self.running(cx);
+        if workspaces(cx).len() <= 1 {
+            running.extend(updates::running(cx));
+        }
+        let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if workspaces(cx).len() <= 1 {
+                saved::save(Some(this.saved(window, cx)), cx);
+            } else {
+                saved::save_soon(cx);
+            }
+            window.remove_window();
+        };
         if running.is_empty() {
-            return window.remove_window();
+            return close(self, window, cx);
         }
         let detail = format!("Still running: {}.", running.join(", "));
-        self.ask("Close this window?", &detail, "Close", window, cx, |_, window, _| window.remove_window());
+        self.ask("Close this window?", &detail, "Close", window, cx, close);
     }
 
-    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn quit(&mut self, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut running = self.running(cx);
+        running.extend(updates::running(cx));
         for other in workspaces(cx) {
             // Reading this window itself fails, and it is already in the list.
             running.extend(other.read(cx).map(|other| other.running(cx)).unwrap_or_default());
         }
+        let quit = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            if restart { updates::restart(cx) } else { cx.quit() }
+        };
         if running.is_empty() {
-            return cx.quit();
+            return quit(self, window, cx);
         }
         let detail = format!("Still running: {}.", running.join(", "));
-        self.ask("Quit Byteshell?", &detail, "Quit", window, cx, |_, _, cx| cx.quit());
+        let (question, yes) =
+            if restart { ("Restart Byteshell?", "Restart") } else { ("Quit Byteshell?", "Quit") };
+        self.ask(question, &detail, yes, window, cx, quit);
     }
 
     fn ask(
@@ -408,7 +329,7 @@ impl Workspace {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let held = event.keystroke.modifiers;
         if self.settings.is_some()
-            && self.prompt_field.is_none()
+            && self.own_value.is_none()
             && self.form.is_none()
             && event.keystroke.key == "escape"
         {
@@ -448,16 +369,17 @@ impl Workspace {
     }
 
     fn tab_menu(&mut self, at: Point<Pixels>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.tabs.get(index).map(|tab| tab.view.clone()) else { return };
+        let Some(tab) = self.tabs.get(index) else { return };
+        let (view, is_split) = (tab.pane.view.clone(), tab.other.is_some());
         let keys = |mac, linux| if MAC { mac } else { linux };
         // The shortcuts in the menu are for the active tab.
         self.select(index, window, cx);
         // Tabs may have moved by the time you choose.
         let find = |view: &Entity<TerminalView>| {
             let view = view.clone();
-            move |this: &Self| this.tabs.iter().position(|tab| tab.view == view)
+            move |this: &Self| this.place_of(&view)
         };
-        let (rename, close) = (find(&view), find(&view));
+        let (rename, split, close) = (find(&view), find(&view), find(&view));
         let server = view.read(cx).server.clone();
         let another = find(&view);
         let items = vec![
@@ -468,7 +390,7 @@ impl Workspace {
             }),
             match server {
                 Some(server) => item("Connect once more", "", true, move |this, window, cx| {
-                    this.connect(this.latest(&server), window, cx);
+                    this.connect(this.latest(&server), None, window, cx);
                 }),
                 None => item("New tab in this folder", "", true, move |this, window, cx| {
                     if let Some(index) = another(this) {
@@ -477,11 +399,23 @@ impl Workspace {
                     }
                 }),
             },
-            item("Close", keys("⌘W", "Ctrl+Shift+W"), true, move |this, window, cx| {
-                if let Some(index) = close(this) {
-                    this.close_tab(index, window, cx);
+            item("Split view", keys("⌘D", "Ctrl+Shift+D"), !is_split, move |this, window, cx| {
+                if let Some(index) = split(this) {
+                    this.select(index, window, cx);
+                    this.split(window, cx);
                 }
             }),
+            // With two sides, the shortcut closes only one of them.
+            item(
+                "Close",
+                if is_split { "" } else { keys("⌘W", "Ctrl+Shift+W") },
+                true,
+                move |this, window, cx| {
+                    if let Some(index) = close(this) {
+                        this.close_tab(index, true, window, cx);
+                    }
+                },
+            ),
         ];
         self.open_menu(at, items, cx);
     }
@@ -546,6 +480,7 @@ impl Workspace {
                     .gap(px(2.))
                     .children(tabs),
             )
+            .children(if self.folded { None } else { self.update_note(cx) })
             .child(self.server_list(window, cx))
             .child(
                 self.side_button(
@@ -614,7 +549,7 @@ impl Workspace {
             .flex()
             .map(|handle| match edge {
                 Edge::Sidebar => handle.right(px(-1.)).justify_end(),
-                Edge::Files => handle.left(px(-1.)),
+                Edge::Files | Edge::Split => handle.left(px(-1.)),
             })
             .cursor(CursorStyle::ResizeLeftRight)
             .occlude()
@@ -624,8 +559,11 @@ impl Workspace {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     let usual = Config::default();
-                    let usual = if edge == Edge::Files { usual.files_width } else { usual.sidebar_width };
-                    this.set_width(edge, usual, cx);
+                    match edge {
+                        Edge::Sidebar => this.set_width(edge, usual.sidebar_width, cx),
+                        Edge::Files => this.set_width(edge, usual.files_width, cx),
+                        Edge::Split => this.set_share(0.5, cx),
+                    }
                 }
             }))
     }
@@ -635,6 +573,7 @@ impl Workspace {
         let (own, limits, name) = match edge {
             Edge::Sidebar => (&mut self.sidebar_width, config::SIDEBAR, "sidebar_width"),
             Edge::Files => (&mut self.files_width, config::FILES, "files_width"),
+            Edge::Split => return,
         };
         let width = width.round().clamp(*limits.start(), *limits.end());
         if std::mem::replace(own, width) == width {
@@ -651,6 +590,77 @@ impl Workspace {
                 }
             });
         }));
+    }
+
+    fn set_share(&mut self, share: f32, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.share = share.clamp(0.15, 0.85);
+            cx.notify();
+        }
+    }
+
+    /// The terminals of the active tab.
+    fn terminals(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.global::<Look>().theme;
+        let side = hsla(theme.side);
+        let tab = self.tabs.get(self.active);
+        let (is_split, share) = tab.map_or((false, 0.5), |tab| (tab.other.is_some(), tab.share));
+        let front = self.active_view().cloned();
+        let views: Vec<_> = tab.into_iter().flat_map(Tab::views).cloned().collect();
+        let panes = views.into_iter().enumerate().map(|(index, view)| {
+            let on_server = view.read(cx).server.is_some();
+            let (dropped, brought) = (view.clone(), view.clone());
+            div()
+                .relative()
+                .h_full()
+                .min_w_0()
+                .map(|pane| match (is_split, index) {
+                    (true, 0) => pane.flex_none().w(gpui::relative(share)),
+                    _ => pane.flex_1(),
+                })
+                .when(index > 0, |pane| pane.border_l_1().border_color(hsla(theme.line)))
+                .pl(px(20.))
+                .pr(px(4.))
+                .pt(px(10.))
+                .pb(px(8.))
+                .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(side))
+                .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(side))
+                .on_drop(cx.listener(move |this, file: &DraggedFile, window, cx| {
+                    this.bring_front(&dropped, window, cx);
+                    this.type_paths(std::slice::from_ref(&file.path), window, cx);
+                }))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    this.bring_front(&brought, window, cx);
+                    if on_server {
+                        this.focus_terminal(window, cx);
+                        return this.upload(paths, window, cx);
+                    }
+                    let paths = paths.paths().iter();
+                    let paths: Vec<_> = paths.map(|path| path.to_string_lossy().into()).collect();
+                    this.type_paths(&paths, window, cx);
+                }))
+                // The other one steps back a little, so you see where you type.
+                .child(
+                    div()
+                        .size_full()
+                        .when(front.as_ref() != Some(&view), |view| view.opacity(0.6))
+                        .child(view),
+                )
+                .when(index > 0, |pane| pane.child(self.edge(Edge::Split, cx)))
+        });
+        let panes: Vec<_> = panes.collect();
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {
+                if *event.drag(cx) == Edge::Split {
+                    let area = event.bounds;
+                    this.set_share((event.event.position.x - area.left()) / area.size.width, cx);
+                }
+            }))
+            .children(panes)
     }
 
     fn side_button(
@@ -686,8 +696,12 @@ impl Workspace {
         let (ink, dim, wait) = (hsla(theme.ink), hsla(theme.dim), hsla(theme.wait));
         let highlight = hsla(theme.active);
         let is_active = index == self.active;
-        let view = self.tabs[index].view.read(cx);
-        let (name, detail) = describe(view);
+        let tab = &self.tabs[index];
+        let name = tab.name(cx);
+        // With two sides, the one that waits for you is the one to know about.
+        let waits = tab.views().map(|view| view.read(cx)).find(|view| view.waiting);
+        let view = waits.unwrap_or_else(|| tab.pane.view.read(cx));
+        let detail = describe(view).1;
         let server = view.server.as_ref().map(|server| (hsla(theme.kind(server.kind)), !view.lost));
         let waiting = view.waiting;
         let (picture, color) = match (&server, &view.info.program) {
@@ -695,7 +709,7 @@ impl Workspace {
             (None, Some(program)) => icons::program(program, &theme),
             (None, None) => (icons::SHELL, dim),
         };
-        let renaming = self.renaming.as_ref().filter(|rename| rename.tab == self.tabs[index].view);
+        let renaming = self.renaming.as_ref().filter(|rename| tab.has(&rename.tab));
         let field = renaming.map(|rename| rename.field.clone());
         let initial = name.trim_start_matches(['~', '/', '.']).chars().next().or(name.chars().next());
 
@@ -783,7 +797,7 @@ impl Workspace {
                         .hover(move |style| style.bg(ink.opacity(0.1)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_tab(index, window, cx);
+                            this.close_tab(index, true, window, cx);
                         }))
                         .child(icon(icons::CLOSE, px(15.), dim)),
                 )
@@ -800,7 +814,8 @@ impl Workspace {
         let production = server.as_ref().is_some_and(|server| server.kind == Kind::Production);
         let warning = hsla(look.theme.warning());
         let theme = look.theme;
-        let has_files = self.tabs.get(self.active).is_some_and(|tab| tab.files.is_some());
+        let has_files = self.tabs.get(self.active).is_some_and(|tab| tab.pane.files.is_some());
+        let is_split = self.tabs.get(self.active).is_some_and(|tab| tab.other.is_some());
         let content = div()
             .flex_1()
             .min_w_0()
@@ -828,6 +843,22 @@ impl Workspace {
                     ))
                 }
             })
+            .child(
+                settings::button("split", String::new(), is_split, theme)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(ink)
+                    .child(icon(icons::SPLIT, px(15.), dim))
+                    .child("Split")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.settings.is_none() {
+                            this.split(window, cx);
+                        }
+                    })),
+            )
             .child(
                 settings::button("files", String::new(), has_files, theme)
                     .flex_none()
@@ -967,6 +998,8 @@ fn describe(view: &TerminalView) -> (String, String) {
 enum Edge {
     Sidebar,
     Files,
+    /// Between two terminals.
+    Split,
 }
 
 fn drag_window(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
@@ -996,9 +1029,8 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.title = title;
         }
-        let side = hsla(theme.side);
-        let on_server = self.active_view().is_some_and(|view| view.read(cx).server.is_some());
-        let files = self.tabs.get(self.active).and_then(|tab| tab.files.as_ref());
+        self.remember_tabs(window, cx);
+        let files = self.tabs.get(self.active).and_then(|tab| tab.pane.files.as_ref());
         let files = files.map(|(files, _)| files.clone());
         let settings = self.settings_panel(cx).map(IntoElement::into_any_element);
         let over: Vec<_> =
@@ -1022,11 +1054,12 @@ impl Render for Workspace {
                 let width = match edge {
                     Edge::Sidebar => x,
                     Edge::Files => window.viewport_size().width - x,
+                    Edge::Split => return,
                 };
                 this.set_width(edge, width.into(), cx);
             }))
             .on_action(|_: &NewWindow, window, cx| {
-                open_window(window_place(window), window.display(cx), cx);
+                open_window(beside(window_place(window)), window.display(cx), None, cx);
             })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| {
                 if this.form.is_none() {
@@ -1045,7 +1078,18 @@ impl Render for Workspace {
                     this.finish_rename(false, cx);
                     this.focus_terminal(window, cx);
                 } else {
-                    this.close_tab(this.active, window, cx);
+                    this.close_tab(this.active, false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SplitTab, window, cx| {
+                if this.settings.is_none() {
+                    this.split(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                if this.settings.is_none() && this.form.is_none() && this.finder.is_none() {
+                    this.finish_rename(true, cx);
+                    this.with_active(cx, |view, cx| view.open_find(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
@@ -1068,8 +1112,7 @@ impl Render for Workspace {
                     if this.settings.is_none() {
                         this.toggle_settings(window, cx);
                     }
-                    this.page = Page::About;
-                    cx.notify();
+                    this.show_page(Page::About, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
@@ -1089,51 +1132,21 @@ impl Render for Workspace {
                     this.toggle_settings(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(false, window, cx)))
             .child(self.sidebar(window, cx))
-            .child(
-                div().flex_1().min_w_0().h_full().flex().flex_col().child(self.header(window, cx)).child(
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(self.header(window, cx)).child(
+                div().flex_1().min_h_0().flex().child(self.terminals(cx)).children(files.map(|files| {
+                    // Never more than half, so the terminal stays usable in a small window.
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .pl(px(20.))
-                                .pr(px(4.))
-                                .pt(px(10.))
-                                .pb(px(8.))
-                                .drag_over::<DraggedFile>(move |style, _, _, _| style.bg(side))
-                                .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(side))
-                                .on_drop(cx.listener(|this, file: &DraggedFile, window, cx| {
-                                    this.type_paths(std::slice::from_ref(&file.path), window, cx);
-                                }))
-                                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                                    if on_server {
-                                        return this.upload(paths, window, cx);
-                                    }
-                                    let paths = paths.paths().iter();
-                                    let paths: Vec<_> =
-                                        paths.map(|path| path.to_string_lossy().into()).collect();
-                                    this.type_paths(&paths, window, cx);
-                                }))
-                                .children(self.active_view().cloned()),
-                        )
-                        .children(files.map(|files| {
-                            // Never more than half, so the terminal stays usable in a small window.
-                            div()
-                                .relative()
-                                .flex_none()
-                                .w(px(self.files_width))
-                                .max_w(gpui::relative(0.5))
-                                .h_full()
-                                .child(files)
-                                .child(self.edge(Edge::Files, cx))
-                        })),
-                ),
-            )
+                        .relative()
+                        .flex_none()
+                        .w(px(self.files_width))
+                        .max_w(gpui::relative(0.5))
+                        .h_full()
+                        .child(files)
+                        .child(self.edge(Edge::Files, cx))
+                })),
+            ))
             .when(!over.is_empty(), |root| {
                 // Where the header is the only title bar, it stays free.
                 let over = div().absolute().inset_0().children(over);
@@ -1168,6 +1181,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(pick("cmd-t", "ctrl-shift-t"), NewTab, None),
         KeyBinding::new(pick("cmd-r", "ctrl-shift-r"), RenameTab, None),
         KeyBinding::new(pick("cmd-w", "ctrl-shift-w"), CloseTab, None),
+        KeyBinding::new(pick("cmd-d", "ctrl-shift-d"), SplitTab, None),
+        KeyBinding::new(pick("cmd-f", "ctrl-shift-f"), Find, None),
         KeyBinding::new(pick("cmd-c", "ctrl-shift-c"), Copy, None),
         KeyBinding::new(pick("cmd-v", "ctrl-shift-v"), Paste, None),
         KeyBinding::new(pick("cmd-k", "ctrl-shift-k"), Clear, None),
@@ -1209,7 +1224,7 @@ fn bind_keys(cx: &mut App) {
         let Some(window) = windows.iter().find(busy) else { return cx.quit() };
         let _ = window.update(cx, |workspace, window, cx| {
             window.activate_window();
-            workspace.quit(window, cx);
+            workspace.quit(false, window, cx);
         });
     });
     // From the Dock, while another app is in front.
@@ -1219,8 +1234,8 @@ fn bind_keys(cx: &mut App) {
         let place = front.and_then(|window| {
             window.update(cx, |_, window, cx| (window_place(window), window.display(cx))).ok()
         });
-        let (beside, screen) = place.unwrap_or_default();
-        open_window(beside, screen, cx);
+        let (place, screen) = place.unwrap_or_default();
+        open_window(beside(place), screen, None, cx);
     });
     cx.set_menus([
         gpui::Menu::new("Byteshell").items([
@@ -1233,6 +1248,7 @@ fn bind_keys(cx: &mut App) {
         gpui::Menu::new("Shell").items([
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("New Tab", NewTab),
+            MenuItem::action("Split View", SplitTab),
             MenuItem::action("Rename Tab", RenameTab),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::separator(),
@@ -1243,6 +1259,7 @@ fn bind_keys(cx: &mut App) {
             MenuItem::action("Copy", Copy),
             MenuItem::action("Paste", Paste),
             MenuItem::separator(),
+            MenuItem::action("Find…", Find),
             MenuItem::action("Clear", Clear),
         ]),
         gpui::Menu::new("View").items([
@@ -1267,18 +1284,27 @@ fn window_place(window: &Window) -> Option<Bounds<Pixels>> {
     }
 }
 
-/// Opens a window with one new tab, a little below `beside`, which is a place on `screen`.
-fn open_window(beside: Option<Bounds<Pixels>>, screen: Option<Rc<dyn PlatformDisplay>>, cx: &mut App) {
-    let bounds = beside.map(|beside| Bounds::new(beside.origin + point(px(28.), px(28.)), beside.size));
-    // Too far down, it starts in the middle again.
+/// A little below another window.
+fn beside(place: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+    place.map(|place| Bounds::new(place.origin + point(px(28.), px(28.)), place.size))
+}
+
+/// Opens a window at `place`, which is on `screen`, with the tabs that were `saved` or a new one.
+fn open_window(
+    place: Option<Bounds<Pixels>>,
+    screen: Option<Rc<dyn PlatformDisplay>>,
+    saved: Option<SavedWindow>,
+    cx: &mut App,
+) {
+    // Where it would not be in full view, it starts in the middle again.
     let screen = screen.or_else(|| cx.primary_display());
     let space = screen.as_ref().map(|screen| screen.bounds());
     let screen = screen.map(|screen| screen.id());
     let fits = |bounds: &Bounds<Pixels>| {
         space.is_none_or(|space| space.contains(&bounds.origin) && space.contains(&bounds.bottom_right()))
     };
-    let bounds = bounds.filter(fits).unwrap_or_else(|| {
-        Bounds::centered(screen, beside.map_or(size(px(1100.), px(700.)), |old| old.size), cx)
+    let bounds = place.filter(fits).unwrap_or_else(|| {
+        Bounds::centered(screen, place.map_or(size(px(1100.), px(700.)), |old| old.size), cx)
     });
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1294,16 +1320,17 @@ fn open_window(beside: Option<Bounds<Pixels>>, screen: Option<Rc<dyn PlatformDis
         icon: window_icon(),
         ..Default::default()
     };
-    let is_first = cx.windows().is_empty();
     let opened = cx.open_window(options, |window, cx| {
         set_theme(window, cx);
-        cx.new(|cx| Workspace::new(window, cx))
+        cx.new(|cx| Workspace::new(saved, window, cx))
     });
     cx.spawn(async move |cx| match opened.await {
         Ok(_) => cx.update(|cx| cx.activate(true)),
         Err(error) => {
             eprintln!("byteshell could not open a window: {error}");
-            if is_first {
+            // Another one may still be on its way.
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if cx.update(|cx| cx.windows().is_empty()) {
                 std::process::exit(1);
             }
         }
@@ -1335,9 +1362,11 @@ fn main() {
         cx.set_global(Look { config, theme: GRAPHITE });
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
+        updates::daily(cx);
         #[cfg(target_os = "linux")]
         cx.set_prompt_builder(question::show);
-        cx.on_app_quit(|_| {
+        cx.on_app_quit(|cx| {
+            saved::save(None, cx);
             files::remove_unfinished();
             servers::remove_private_folder();
             std::future::ready(())
@@ -1345,6 +1374,16 @@ fn main() {
         .detach();
 
         cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow)]);
-        open_window(None, None, cx);
+        let windows = saved::load(cx);
+        if windows.is_empty() {
+            open_window(None, None, None, cx);
+        }
+        for saved in windows {
+            let is_on = |screen: &Rc<dyn PlatformDisplay>| {
+                screen.uuid().ok().map(|id| id.to_string()) == saved.screen && saved.screen.is_some()
+            };
+            let screen = cx.displays().into_iter().find(is_on);
+            open_window(saved.place, screen, Some(saved), cx);
+        }
     });
 }

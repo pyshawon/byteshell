@@ -31,6 +31,14 @@ pub struct Config {
     pub copy_on_select: bool,
     /// Suggest the rest of a command while you type.
     pub suggestions: bool,
+    /// Tell you when something is done or needs you while you are in another app.
+    pub notify: bool,
+    /// Begin with the tabs that were open last time.
+    pub reopen_tabs: bool,
+    /// Look for a new version once a day. Nothing until you have said yes or no.
+    pub check_updates: Option<bool>,
+    /// Short commands of your own, and what each stands for.
+    pub aliases: Vec<(String, String)>,
     /// How wide the panels at the sides are.
     pub sidebar_width: f32,
     pub files_width: f32,
@@ -38,6 +46,9 @@ pub struct Config {
 
 pub const SIDEBAR: std::ops::RangeInclusive<f32> = 170.0..=480.;
 pub const FILES: std::ops::RangeInclusive<f32> = 220.0..=700.;
+
+/// Each tab may need about 3 MB for every 1,000 of these.
+pub const MAX_HISTORY: usize = 200_000;
 
 pub const MIN_FONT: f32 = 9.;
 pub const MAX_FONT: f32 = 32.;
@@ -57,6 +68,10 @@ impl Default for Config {
             pin_input: true,
             copy_on_select: false,
             suggestions: true,
+            notify: true,
+            reopen_tabs: true,
+            check_updates: None,
+            aliases: Vec::new(),
             sidebar_width: 236.,
             files_width: 300.,
         }
@@ -74,6 +89,15 @@ pub fn folder() -> Option<PathBuf> {
 
 /// Changes one setting in the file and leaves the rest of it alone.
 pub fn save(name: &str, value: &str) -> io::Result<()> {
+    change_file(|text| with_value(text, name, value))
+}
+
+/// Takes a setting out of the file.
+pub fn forget(name: &str) -> io::Result<()> {
+    change_file(|text| without(text, name))
+}
+
+fn change_file(change: impl FnOnce(&str) -> String) -> io::Result<()> {
     let folder = folder().ok_or_else(|| io::Error::other("no home folder"))?;
     fs::create_dir_all(&folder)?;
     let path = folder.join("config");
@@ -81,7 +105,7 @@ pub fn save(name: &str, value: &str) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         text => text.unwrap_or_default(),
     };
-    replace(&path, &with_value(&text, name, value))
+    replace(&path, &change(&text))
 }
 
 /// Writes a whole new file and then swaps it in, so a full disk cannot leave half of it.
@@ -108,14 +132,21 @@ fn unquote(value: &str) -> &str {
     value.strip_prefix('"').and_then(|value| value.strip_suffix('"')).unwrap_or(value)
 }
 
+fn is_for(line: &str, name: &str) -> bool {
+    line.split_once('=').is_some_and(|(found, _)| found.split_whitespace().eq(name.split_whitespace()))
+}
+
+fn without(text: &str, name: &str) -> String {
+    text.lines().filter(|line| !is_for(line, name)).flat_map(|line| [line, "\n"]).collect()
+}
+
 fn with_value(text: &str, name: &str, value: &str) -> String {
-    let is_it = |line: &&str| line.split_once('=').is_some_and(|(found, _)| found.trim() == name);
     // A value that would lose quotes of its own gets another pair.
     let quote = if unquote(value) == value { "" } else { "\"" };
     let new = format!("{name} = {quote}{value}{quote}");
     let mut lines: Vec<&str> = text.lines().collect();
     // If a name is there twice, the last one counts.
-    match lines.iter().rposition(is_it) {
+    match lines.iter().rposition(|line| is_for(line, name)) {
         Some(index) => lines[index] = &new,
         None => lines.push(&new),
     }
@@ -148,6 +179,20 @@ impl Config {
         config
     }
 
+    fn switch(&mut self, name: &str) -> Option<&mut bool> {
+        Some(match name {
+            "option_as_meta" => &mut self.option_as_meta,
+            "pin_input" => &mut self.pin_input,
+            "copy_on_select" => &mut self.copy_on_select,
+            "suggestions" => &mut self.suggestions,
+            "notify" => &mut self.notify,
+            "reopen_tabs" => &mut self.reopen_tabs,
+            "check_updates" => self.check_updates.get_or_insert(false),
+            "show_servers" => &mut self.show_servers,
+            _ => return None,
+        })
+    }
+
     /// Returns false, changing nothing, if the name or value makes no sense.
     pub fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
@@ -157,16 +202,6 @@ impl Config {
             ("font", value) if !value.is_empty() => self.font = value.into(),
             ("prompt", value) if !value.is_empty() => self.prompt = value.into(),
             ("shell", value) if !value.is_empty() => self.shell = Some(value.into()),
-            ("option_as_meta", "true") => self.option_as_meta = true,
-            ("option_as_meta", "false") => self.option_as_meta = false,
-            ("pin_input", "true") => self.pin_input = true,
-            ("pin_input", "false") => self.pin_input = false,
-            ("copy_on_select", "true") => self.copy_on_select = true,
-            ("copy_on_select", "false") => self.copy_on_select = false,
-            ("suggestions", "true") => self.suggestions = true,
-            ("suggestions", "false") => self.suggestions = false,
-            ("show_servers", "true") => self.show_servers = true,
-            ("show_servers", "false") => self.show_servers = false,
             ("sidebar_width" | "files_width", value) => match value.parse::<f32>() {
                 Ok(width) if width.is_finite() && name == "files_width" => {
                     self.files_width = width.clamp(*FILES.start(), *FILES.end());
@@ -181,13 +216,35 @@ impl Config {
                 _ => return false,
             },
             ("scrollback", value) => match value.parse::<usize>() {
-                Ok(lines) => self.scrollback = lines.min(100_000),
+                Ok(lines) => self.scrollback = lines.min(MAX_HISTORY),
                 _ => return false,
             },
-            _ => return false,
+            (name, value) => {
+                if let Some(short) = name.strip_prefix("alias ").map(str::trim) {
+                    if !is_alias(short) || value.is_empty() {
+                        return false;
+                    }
+                    self.aliases.retain(|(known, _)| known != short);
+                    self.aliases.push((short.into(), value.into()));
+                    return true;
+                }
+                let on = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return false,
+                };
+                let Some(switch) = self.switch(name) else { return false };
+                *switch = on;
+            }
         }
         true
     }
+}
+
+/// Whether zsh and bash take this as the name of an alias.
+pub fn is_alias(name: &str) -> bool {
+    let is_fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && name.chars().all(is_fine)
 }
 
 #[cfg(test)]
@@ -202,6 +259,29 @@ mod tests {
         for prompt in ["$", "\"", "\"hi\"", "\"\"", "a = b", "# >"] {
             assert_eq!(Config::parse(&with_value(text, "prompt", prompt)).prompt, prompt);
         }
+    }
+
+    #[test]
+    fn aliases() {
+        let text = "alias cl = claude\nalias  gs = git status\nalias a b = c\nalias x =\n";
+        let config = Config::parse(text);
+        let expected = [("cl", "claude"), ("gs", "git status")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(config.aliases, expected);
+        let text = with_value(text, "alias gs", "echo \"a = b\"");
+        assert_eq!(Config::parse(&text).aliases[1].1, "echo \"a = b\"");
+        assert_eq!(Config::parse(&without(&text, "alias gs")).aliases, expected[..1]);
+        assert_eq!(Config::parse(&with_value("", "alias q", "\"a\"")).aliases[0].1, "\"a\"");
+        assert!(
+            !is_alias("") && !is_alias("-a") && !is_alias("a;b") && !is_alias("a b") && is_alias("g.1-x")
+        );
+    }
+
+    #[test]
+    fn switches() {
+        assert_eq!(Config::parse("").check_updates, None);
+        assert_eq!(Config::parse("check_updates = maybe").check_updates, None);
+        assert_eq!(Config::parse("check_updates = false\nnotify = false").check_updates, Some(false));
+        assert!(!Config::parse("notify = false").notify);
     }
 
     #[test]
