@@ -113,6 +113,7 @@ impl Workspace {
         let Some(index) = self.place_of(view) else { return };
         let tab = &mut self.tabs[index];
         let Some(other) = tab.other.as_mut().filter(|_| tab.pane.view != *view) else { return };
+        self.moves += 1;
         let had_files = tab.pane.files.is_some();
         std::mem::swap(&mut tab.pane, other);
         tab.at_right = !tab.at_right;
@@ -198,13 +199,15 @@ impl Workspace {
                 }
                 TabEvent::Changed => {
                     if index == this.active && window.is_window_active() {
-                        view.update(cx, |view, _| view.waiting = false);
+                        view.update(cx, |view, _| view.seen());
                     }
                     cx.notify();
                 }
                 TabEvent::Wants(what) => {
                     let name = this.tabs[index].name(cx);
-                    notify(view, name, what.clone(), cx);
+                    if notify(view, name, what.clone(), cx) {
+                        view.update(cx, |view, _| view.told = true);
+                    }
                 }
             }
         });
@@ -329,10 +332,22 @@ impl Workspace {
     }
 }
 
-/// Tells you about a terminal while you are in another app. A click takes you to it.
-fn notify(view: &Entity<TerminalView>, title: String, body: String, cx: &mut App) {
-    if !cx.global::<Look>().config.notify || cx.active_window().is_some() {
-        return;
+/// Shows what a notification looks like. A Mac asks at the first one whether it may show them, and that
+/// one is lost, so it should not be one that matters.
+pub fn show_example(cx: &mut App) {
+    cx.show_system_notification(SystemNotification {
+        tag: "byteshell-example".into(),
+        title: "Byteshell".into(),
+        body: "This is how you hear that something is done.".into(),
+        actions: vec![],
+    });
+}
+
+/// Tells you about a terminal while you are in another app. A click takes you to it. False if there
+/// was no need.
+fn notify(view: &Entity<TerminalView>, title: String, body: String, cx: &mut App) -> bool {
+    if !cx.global::<Look>().config.notifies() || cx.active_window().is_some() {
+        return false;
     }
     cx.on_system_notification_response(|response, cx| {
         for window in workspaces(cx) {
@@ -359,6 +374,7 @@ fn notify(view: &Entity<TerminalView>, title: String, body: String, cx: &mut App
     let notification =
         SystemNotification { tag: tag(view).into(), title: title.into(), body: body.into(), actions: vec![] };
     cx.show_system_notification(notification);
+    true
 }
 
 fn tag(view: &Entity<TerminalView>) -> String {

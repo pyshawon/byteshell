@@ -73,6 +73,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let login = sign_in(&server, cx);
+        let moves = self.moves;
         cx.spawn_in(window, async move |this, cx| {
             let login = login.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -81,13 +82,17 @@ impl Workspace {
                 }
                 let size = this.active_view().map(|view| view.read(cx).size()).unwrap_or_default();
                 // You may be typing somewhere else by now, and that must not end up on the server.
-                let elsewhere = this.finder.is_some()
+                let elsewhere = this.moves != moves
+                    || this.finder.is_some()
                     || this.form.is_some()
                     || this.settings.is_some()
                     || this.renaming.is_some()
                     || this.active_view().is_some_and(|view| view.read(cx).is_searching(window, cx));
                 let view = TerminalView::connect(server, login, size, cx);
+                let moves = this.moves;
                 this.insert(view, beside.as_ref(), !elsewhere, window, cx);
+                // That was not you, so another connection that you asked for may still come to the front.
+                this.moves = moves;
             });
         })
         .detach();

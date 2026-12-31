@@ -56,6 +56,8 @@ elif command -v dnf >/dev/null; then
 else
   add=
 fi
+# Only if it is missing: Fedora's relatives come with a small one that does not go with the full one.
+if ! command -v curl >/dev/null; then to_run="curl $to_run"; fi
 
 if [ -f Cargo.toml ]; then
   if ! can_build; then
@@ -96,21 +98,31 @@ if echo "$libraries" | grep -q "version .* not found"; then
   echo "  https://github.com/pyshawon/byteshell#build-it-yourself"
   exit 1
 fi
-if ! has_vulkan || echo "$libraries" | grep -q "=> not found"; then
+# Byteshell runs this itself to update. A version that cannot start must not take the place of one that can.
+if [ ! -t 0 ] && echo "$libraries" | grep -q "=> not found"; then
+  echo "This version needs something that is missing here:"
+  echo "$libraries" | grep "=> not found"
+  if [ -n "$add" ]; then echo "This adds it: $add $to_run"; fi
+  exit 1
+fi
+# curl is for looking for new versions.
+if ! has_vulkan || ! command -v curl >/dev/null || echo "$libraries" | grep -q "=> not found"; then
   if [ -n "$add" ]; then
     offer "Some things Byteshell needs to start are missing. This adds them:" "$add $to_run" ||
-      echo "Going on without them. Byteshell may not start."
+      echo "Going on without them. Byteshell may not start, or not update."
   else
-    echo "Byteshell also needs fontconfig, xkbcommon-x11 and a Vulkan driver for your graphics card."
+    echo "Byteshell also needs curl, fontconfig, xkbcommon-x11 and a Vulkan driver for your graphics card."
   fi
 fi
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"
 icons="$data/icons/hicolor"
 mkdir -p "$bin" "$data/applications" "$icons/scalable/apps" "$icons/256x256/apps" "$icons/128x128/apps"
-# Not written over in place: the old one may be running.
-rm -f "$bin/byteshell"
-cp "$program" "$bin/"
+# Swapped in when it is complete: the old one may be running, and a full disk must not leave half of one.
+trap 'rm -f "$bin/.byteshell.new"' EXIT
+cp "$program" "$bin/.byteshell.new"
+chmod 755 "$bin/.byteshell.new"
+mv -f "$bin/.byteshell.new" "$bin/byteshell"
 cp assets/icon.svg "$icons/scalable/apps/byteshell.svg"
 cp assets/icon-256.png "$icons/256x256/apps/byteshell.png"
 cp assets/icon-128.png "$icons/128x128/apps/byteshell.png"

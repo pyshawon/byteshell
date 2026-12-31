@@ -122,6 +122,8 @@ pub struct TerminalView {
     pub name: Option<String>,
     /// The program finished or rang the bell while you were looking elsewhere.
     pub waiting: bool,
+    /// You were told so by a notification.
+    pub told: bool,
     /// Since when a program has been in front.
     since: Option<Instant>,
     /// The program's title says it is busy.
@@ -303,6 +305,7 @@ impl TerminalView {
                 started: Instant::now(),
                 name: None,
                 waiting: false,
+                told: false,
                 since: None,
                 working: false,
                 offset: px(0.),
@@ -379,6 +382,8 @@ impl TerminalView {
             }
             Event::Title(title) => {
                 let busy = is_busy(&title);
+                // The next time that it is done is news again.
+                self.told &= !busy;
                 if std::mem::replace(&mut self.working, busy) && !busy {
                     self.wait(true, cx);
                 }
@@ -413,10 +418,15 @@ impl TerminalView {
         }
     }
 
+    /// You have seen what it was waiting with.
+    pub fn seen(&mut self) {
+        (self.waiting, self.told) = (false, false);
+    }
+
     /// Shows that this terminal waits for you, and says so once if it should `tell` you.
     fn wait(&mut self, tell: bool, cx: &mut Context<Self>) {
-        let is_new = !std::mem::replace(&mut self.waiting, true);
-        if tell && is_new {
+        self.waiting = true;
+        if tell && !self.told {
             let who = self.server.as_ref().map(|server| &server.name).or(self.info.program.as_ref());
             cx.emit(TabEvent::Wants(match who {
                 Some(who) => format!("{who} is waiting for you"),
@@ -448,7 +458,7 @@ impl TerminalView {
                     this.used |= info.program.is_some() || info.folder != this.info.folder;
                     if info.program != this.info.program {
                         this.working = false;
-                        this.waiting = false;
+                        this.seen();
                     }
                     let ended = this.info.program.take().filter(|_| info.program.is_none());
                     this.info = info;
@@ -484,6 +494,7 @@ impl TerminalView {
         self.sent.add(&bytes);
         self.session.screen.lock().selection = None;
         self.session.write(bytes);
+        self.told = false;
         if std::mem::take(&mut self.waiting) {
             cx.emit(TabEvent::Changed);
         }

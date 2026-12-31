@@ -31,8 +31,9 @@ pub struct Config {
     pub copy_on_select: bool,
     /// Suggest the rest of a command while you type.
     pub suggestions: bool,
-    /// Tell you when something is done or needs you while you are in another app.
-    pub notify: bool,
+    /// Tell you when something is done or needs you while you are in another app. Nothing until you
+    /// have said yes or no.
+    pub notify: Option<bool>,
     /// Begin with the tabs that were open last time.
     pub reopen_tabs: bool,
     /// Look for a new version once a day. Nothing until you have said yes or no.
@@ -68,7 +69,7 @@ impl Default for Config {
             pin_input: true,
             copy_on_select: false,
             suggestions: true,
-            notify: true,
+            notify: None,
             reopen_tabs: true,
             check_updates: None,
             aliases: Vec::new(),
@@ -154,6 +155,11 @@ fn with_value(text: &str, name: &str, value: &str) -> String {
 }
 
 impl Config {
+    /// A Mac asks you whether an app may do this, so there it waits for your yes.
+    pub fn notifies(&self) -> bool {
+        self.notify.unwrap_or(cfg!(target_os = "linux"))
+    }
+
     pub fn load() -> Self {
         folder()
             .and_then(|folder| fs::read_to_string(folder.join("config")).ok())
@@ -185,7 +191,7 @@ impl Config {
             "pin_input" => &mut self.pin_input,
             "copy_on_select" => &mut self.copy_on_select,
             "suggestions" => &mut self.suggestions,
-            "notify" => &mut self.notify,
+            "notify" => self.notify.get_or_insert(false),
             "reopen_tabs" => &mut self.reopen_tabs,
             "check_updates" => self.check_updates.get_or_insert(false),
             "show_servers" => &mut self.show_servers,
@@ -281,7 +287,7 @@ mod tests {
         assert_eq!(Config::parse("").check_updates, None);
         assert_eq!(Config::parse("check_updates = maybe").check_updates, None);
         assert_eq!(Config::parse("check_updates = false\nnotify = false").check_updates, Some(false));
-        assert!(!Config::parse("notify = false").notify);
+        assert_eq!(Config::parse("notify = true").notify, Some(true));
     }
 
     #[test]

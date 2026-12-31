@@ -13,6 +13,7 @@ use crate::field::{FieldEvent, TextField};
 use crate::icons::{self, icon};
 use crate::saved;
 use crate::servers;
+use crate::tabs;
 use crate::theme::{GRAPHITE, PAPER, Theme, hsla};
 use crate::updates;
 use crate::view::Look;
@@ -98,6 +99,7 @@ impl Workspace {
         match name {
             "check_updates" => updates::daily(cx),
             "reopen_tabs" => saved::save_soon(cx),
+            "notify" if value == "true" => tabs::show_example(cx),
             _ => {}
         }
         cx.notify();
@@ -394,7 +396,7 @@ impl Workspace {
             .child(setting(
                 "Tell me when it is done",
                 "While you are in another app: a command of over 10 seconds, or Claude Code waiting for you.",
-                self.switch("notify", config.notify, cx),
+                self.switch("notify", config.notifies(), cx),
                 theme,
             ))
             .into_any_element()

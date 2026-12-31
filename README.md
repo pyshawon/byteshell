@@ -49,7 +49,7 @@ cd byteshell
 
 A normal desktop has all it needs. If something is missing on Debian, Ubuntu or Fedora, the installer
 shows the command that adds it and asks before running it; only that part uses `sudo`. Saved server
-passwords need a password store, such as GNOME Keyring or KWallet.
+passwords need a password store, such as GNOME Keyring or KWallet. Looking for new versions needs `curl`.
 
 To check a download, compare `shasum -a 256 <file>` with `SHA256SUMS` on the same page.
 
@@ -73,6 +73,10 @@ On its first start, Byteshell asks whether it may look for a new version once a 
 note in the sidebar says so. **Update** downloads it, checks that it arrived whole and puts it in the place
 of the old one; **Restart** then starts it with the same tabs. You do not have to remove anything, and on
 a Mac the new version opens without the warning. Settings, About has a button to look at any time.
+
+A Mac sees each version as a new app, because it is not signed with a paid Apple developer account. After
+an update it may ask again before Byteshell reads a saved password; choose Always Allow. If you gave
+Byteshell access to protected folders, such as Full Disk Access, turn that off and on again.
 
 It asks GitHub only for the number of the newest version. If you built Byteshell yourself on Linux and
 keep it somewhere else than `~/.local/bin`, it shows you the download page instead.
@@ -118,8 +122,9 @@ The next start has the same tabs again, with their names and folders. What ran i
 again, and neither are connections to servers. You can turn this off in the settings.
 
 While you are in another app, a notification tells you that a command of more than 10 seconds has
-finished, or that a program such as Claude Code waits for you. A click on it takes you to that tab. The
-Mac asks once if Byteshell may do this. It can be turned off in the settings too.
+finished, or that a program such as Claude Code waits for you. A click on it takes you to that tab; some
+Linux desktops only mark the window instead of bringing it to the front. On a Mac, Byteshell asks first if
+you want this, and then the Mac asks once if it may. You can change it in the settings.
 
 Find looks through the history as well. Enter goes up to the next match and Shift+Enter down. Capital
 letters only count if you type one.

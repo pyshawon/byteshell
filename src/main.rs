@@ -94,6 +94,8 @@ struct Workspace {
     active: usize,
     /// A second connection for this tab is on its way.
     splitting: bool,
+    /// How often another terminal has come to the front.
+    moves: usize,
     folded: bool,
     /// A question is on screen, so a second one must not open over it.
     asking: bool,
@@ -140,6 +142,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             splitting: false,
+            moves: 0,
             folded: false,
             asking: false,
             settings: None,
@@ -180,6 +183,7 @@ impl Workspace {
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
+            self.moves += 1;
             self.active = index;
             self.settings = None;
             self.finder = None;
@@ -242,7 +246,7 @@ impl Workspace {
     fn look_at_active(&mut self, cx: &mut Context<Self>) {
         for view in self.tabs.get(self.active).into_iter().flat_map(Tab::views) {
             view.update(cx, |view, cx| {
-                view.waiting = false;
+                view.seen();
                 // The branch may have been changed by another app.
                 view.check_soon(cx);
             });
@@ -288,8 +292,8 @@ impl Workspace {
             // Reading this window itself fails, and it is already in the list.
             running.extend(other.read(cx).map(|other| other.running(cx)).unwrap_or_default());
         }
-        let quit = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            if restart { updates::restart(cx) } else { cx.quit() }
+        let quit = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if restart { updates::restart(this.saved(window, cx), cx) } else { cx.quit() }
         };
         if running.is_empty() {
             return quit(self, window, cx);

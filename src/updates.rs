@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use futures::channel::oneshot;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Global, Task, Window, div, px};
 
+use crate::saved::{self, SavedWindow};
 use crate::servers;
 use crate::settings::button;
 use crate::theme::hsla;
@@ -19,6 +21,8 @@ use crate::{MAC, Workspace};
 
 const PAGE: &str = "https://github.com/pyshawon/byteshell/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// After a look that failed, as without a connection.
+const SOON: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum State {
@@ -69,7 +73,8 @@ fn curl(page: &str) -> Command {
 fn run(command: &mut Command) -> io::Result<String> {
     let output = command.output().map_err(|error| {
         let name = command.get_program().to_string_lossy().into_owned();
-        io::Error::other(format!("{name} could not be started: {error}"))
+        // The kind says whether it is missing.
+        io::Error::new(error.kind(), format!("{name} could not be started: {error}"))
     })?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
@@ -86,7 +91,9 @@ fn newest(page: &str) -> io::Result<String> {
     let address = run(curl.arg(format!("{page}/latest")))?;
     let version = address.rsplit_once("/tag/v").map(|(_, version)| version);
     let version = version.filter(|version| numbers(version).is_some());
-    version.map(str::to_string).ok_or_else(|| io::Error::other("No version has been released yet."))
+    version
+        .map(str::to_string)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "No version has been released yet."))
 }
 
 /// How this app can be replaced.
@@ -209,7 +216,13 @@ fn install(page: &str, version: &str, place: &Place) -> io::Result<()> {
             let new = work.0.join("Byteshell.app");
             run(Command::new("codesign").args(["--verify", "--strict"]).arg(&new))?;
             // The old one goes to the folder that is removed.
-            swap(&new, app)
+            swap(&new, app).map_err(|error| match error.kind() {
+                io::ErrorKind::PermissionDenied => io::Error::other(
+                    "macOS did not allow it. Turn Byteshell on in System Settings, Privacy & Security, App \
+                     Management, or drag the new version to Applications yourself.",
+                ),
+                _ => error,
+            })
         }
         Place::Installed(_) => {
             run(Command::new("tar").arg("xzf").arg(&file).arg("-C").arg(&work.0))?;
@@ -227,16 +240,21 @@ pub fn daily(cx: &mut App) {
             // Not while the app starts.
             cx.background_executor().timer(Duration::from_secs(5)).await;
             loop {
-                cx.update(|cx| look(false, cx));
-                cx.background_executor().timer(DAY).await;
+                let (done, is_done) = oneshot::channel();
+                cx.update(|cx| look(Some(done), cx));
+                // Nothing is said if there was no need to look now.
+                let again = is_done.await.unwrap_or(DAY);
+                cx.background_executor().timer(again).await;
             }
         })
     });
     cx.default_global::<Updates>().daily = task;
 }
 
-/// Looks for a new version. If you did not ask for it, only a new one is worth a word.
-fn look(asked: bool, cx: &mut App) {
+/// Looks for a new version. For the `daily` one, which wants to know when to look again, only a new
+/// version is worth a word.
+fn look(daily: Option<oneshot::Sender<Duration>>, cx: &mut App) {
+    let asked = daily.is_none();
     let before = cx.default_global::<Updates>().state.clone();
     if matches!(before, State::Looking | State::Fetching(_) | State::Ready(_)) {
         return;
@@ -246,10 +264,20 @@ fn look(asked: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let found = found.await;
         cx.update(|cx| {
+            // A look too early may work in a while, but a missing curl or release takes longer.
+            let is_soon = found.as_ref().is_err_and(|error| {
+                !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData)
+            });
+            if let Some(daily) = daily {
+                let _ = daily.send(if is_soon { SOON } else { DAY });
+            }
             let state = match found {
                 Ok(version) if numbers(&version) <= numbers(env!("CARGO_PKG_VERSION")) => State::Newest,
                 Ok(version) if !asked && before == State::Later(version.clone()) => before,
                 Ok(version) => State::Found(version),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    State::Failed("This needs curl, which is missing here.".into(), None)
+                }
                 Err(error) if asked => State::Failed(error.to_string(), None),
                 Err(_) => before,
             };
@@ -283,8 +311,10 @@ pub fn running(cx: &App) -> Option<String> {
     matches!(state, State::Fetching(_)).then(|| "the update".into())
 }
 
-/// Starts the app that is in the place of this one now.
-pub fn restart(cx: &mut App) {
+/// Starts the app that is in the place of this one now, with the same tabs.
+pub fn restart(own: SavedWindow, cx: &mut App) {
+    let arguments = saved::hand_over(own, cx);
+    cx.set_restart_arguments(arguments);
     if let Some(Place::Bundle(path) | Place::Installed(path)) = own_place() {
         cx.set_restart_path(path);
     }
@@ -330,6 +360,11 @@ impl Workspace {
                         .on_click(move |_, _, cx| set(State::Later(version.clone()), cx)),
                 ],
             ),
+            // While you were not looking at the page that has the button for it.
+            State::Failed(why, None) if self.settings.is_none() => (
+                format!("No look for a new version. {why}"),
+                vec![press("seen", "OK", false).on_click(|_, _, cx| set(State::Unknown, cx))],
+            ),
             _ if cx.global::<Look>().config.check_updates.is_none() => (
                 "Look for new versions once a day?".into(),
                 vec![
@@ -337,6 +372,17 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.answer_updates(true, window, cx))),
                     press("updates-no", "No", false)
                         .on_click(cx.listener(|this, _, window, cx| this.answer_updates(false, window, cx))),
+                ],
+            ),
+            _ if MAC && cx.global::<Look>().config.notify.is_none() => (
+                "Tell you when something is done while you are in another app?".into(),
+                vec![
+                    press("notify-yes", "Yes", true).on_click(
+                        cx.listener(|this, _, window, cx| this.change("notify", "true", window, cx)),
+                    ),
+                    press("notify-no", "No", false).on_click(
+                        cx.listener(|this, _, window, cx| this.change("notify", "false", window, cx)),
+                    ),
                 ],
             ),
             _ => return None,
@@ -384,7 +430,7 @@ impl Workspace {
                 button("about-restart", "Restart".into(), true, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.quit(true, window, cx))),
             ),
-            _ => Some(button("look", "Check now".into(), false, theme).on_click(|_, _, cx| look(true, cx))),
+            _ => Some(button("look", "Check now".into(), false, theme).on_click(|_, _, cx| look(None, cx))),
         };
         div()
             .flex()

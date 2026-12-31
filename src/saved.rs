@@ -1,6 +1,7 @@
 //! The tabs that were open, kept in `~/.config/byteshell/tabs` so the next start has them again:
 //! their names and folders, but not what ran in them.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
@@ -109,10 +110,45 @@ fn is_first() -> bool {
 }
 
 pub fn load(cx: &App) -> Vec<SavedWindow> {
-    if !is_first() || !cx.global::<Look>().config.reopen_tabs {
+    // Asked in any case, so that this one looks after them from now on if it is the first.
+    let is_first = is_first();
+    let mut windows = take_handed().unwrap_or_default();
+    // Those of one that has ended meanwhile come back too, or the next save would lose them.
+    if is_first && cx.global::<Look>().config.reopen_tabs {
+        let text = path().and_then(|path| fs::read_to_string(path).ok());
+        windows.extend(text.map(|text| read(&text)).unwrap_or_default());
+    }
+    windows
+}
+
+/// Gives the tabs of this window to the app that starts next, if the file is that of another one that
+/// runs. The next one gets this as its arguments.
+pub fn hand_over(own: SavedWindow, cx: &mut App) -> Vec<OsString> {
+    if is_first() || !cx.global::<Look>().config.reopen_tabs {
         return Vec::new();
     }
-    path().and_then(|path| fs::read_to_string(path).ok()).map(|text| read(&text)).unwrap_or_default()
+    let windows = all(Some(own), cx);
+    let id = std::process::id();
+    let written = handed(id).map(|path| config::replace(&path, &write(&windows)));
+    if written.is_some_and(|written| written.is_ok()) {
+        vec![HANDED.into(), id.to_string().into()]
+    } else {
+        Vec::new()
+    }
+}
+
+const HANDED: &str = "--tabs-from";
+
+fn handed(id: u32) -> Option<PathBuf> {
+    config::folder().map(|folder| folder.join(format!("tabs.{id}")))
+}
+
+fn take_handed() -> Option<Vec<SavedWindow>> {
+    let mut arguments = std::env::args().skip_while(|argument| argument != HANDED).skip(1);
+    let path = handed(arguments.next()?.parse().ok()?)?;
+    let text = fs::read_to_string(&path).ok()?;
+    let _ = fs::remove_file(path);
+    Some(read(&text))
 }
 
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -136,16 +172,19 @@ pub fn save_soon(cx: &mut App) {
     cx.set_global(Saving(task));
 }
 
-/// Saves the tabs of every window. The one that calls this cannot be read, so it brings its `own`.
+/// The tabs of every window. The one that calls this cannot be read, so it brings its `own`.
+fn all(own: Option<SavedWindow>, cx: &mut App) -> Vec<SavedWindow> {
+    let windows = workspaces(cx).into_iter();
+    let read = windows.filter_map(|window| window.update(cx, |this, window, cx| this.saved(window, cx)).ok());
+    read.collect::<Vec<_>>().into_iter().chain(own).collect()
+}
+
+/// Saves them all.
 pub fn save(own: Option<SavedWindow>, cx: &mut App) {
     if !is_first() {
         return;
     }
-    let mut windows: Vec<_> = workspaces(cx)
-        .into_iter()
-        .filter_map(|window| window.update(cx, |this, window, cx| this.saved(window, cx)).ok())
-        .collect();
-    windows.extend(own);
+    let windows = all(own, cx);
     // The last window has just closed. Its tabs were saved before that.
     if windows.is_empty() {
         return;
