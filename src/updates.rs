@@ -21,6 +21,8 @@ use crate::{MAC, Workspace};
 
 const PAGE: &str = "https://github.com/pyshawon/byteshell/releases";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long it says that you have the newest version.
+const ANSWER: Duration = Duration::from_secs(60);
 /// After a look that failed, as without a connection.
 const SOON: Duration = Duration::from_secs(15 * 60);
 
@@ -44,13 +46,27 @@ enum State {
 #[derive(Default)]
 struct Updates {
     state: State,
+    /// Takes the answer away again.
+    fading: Option<Task<()>>,
     daily: Option<Task<()>>,
 }
 
 impl Global for Updates {}
 
 fn set(state: State, cx: &mut App) {
-    cx.default_global::<Updates>().state = state;
+    // The next version may come out while the app is open, and then this would be wrong.
+    let fading = (state == State::Newest).then(|| {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(ANSWER).await;
+            cx.update(|cx| {
+                cx.default_global::<Updates>().state = State::Unknown;
+                cx.refresh_windows();
+            });
+        })
+    });
+    let updates = cx.default_global::<Updates>();
+    // An earlier one ends here, so it cannot take away what is new.
+    (updates.state, updates.fading) = (state, fading);
     cx.refresh_windows();
 }
 
