@@ -26,6 +26,8 @@ pub struct Tab {
     pub at_right: bool,
     /// How much of the width the left one has.
     pub share: f32,
+    /// Higher than that of the tabs opened before it, wherever you have put them.
+    pub age: usize,
 }
 
 impl Tab {
@@ -170,7 +172,8 @@ impl Workspace {
             }
             _ => {
                 let index = (self.active + 1).min(self.tabs.len());
-                self.tabs.insert(index, Tab { pane, other: None, at_right: false, share: 0.5 });
+                let age = self.tabs.iter().map(|tab| tab.age + 1).max().unwrap_or(0);
+                self.tabs.insert(index, Tab { pane, other: None, at_right: false, share: 0.5, age });
                 index
             }
         };

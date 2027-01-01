@@ -791,8 +791,9 @@ impl Workspace {
             })
     }
 
-    /// The number that tells a tab from the ones above it that look the same, and the line under its
-    /// name. Which side is in front, or waits, changes all the time, so that has no part in the number.
+    /// The number that tells a tab from older ones that look the same, and the line under its name. It
+    /// stays when you drag the tab, or you would not see that two of them changed places.
+    /// Which side is in front, or waits, changes all the time, so that has no part in the number.
     fn tab_label(&self, index: usize, cx: &App) -> (Option<usize>, String) {
         let place = |view: &TerminalView| {
             let folder = view.info.folder.clone().unwrap_or_default();
@@ -806,7 +807,8 @@ impl Workspace {
         let key =
             |tab: &Tab| (tab.name(cx), tab.views().map(|view| place(view.read(cx))).collect::<Vec<_>>());
         let own = key(&self.tabs[index]);
-        let before = self.tabs[..index].iter().filter(|tab| key(tab) == own).count();
+        let age = self.tabs[index].age;
+        let before = self.tabs.iter().filter(|tab| tab.age < age && key(tab) == own).count();
         let view = self.tabs[index].speaker(cx);
         let mut detail = describe(view).1;
         // The same name in another place: only the folders around it tell them apart.
