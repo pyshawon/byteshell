@@ -1,6 +1,6 @@
 [package]
 name = "byteshell"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "A small, fast terminal with tabs in the sidebar"
 authors = ["Shaid Hasan Shawon"]
