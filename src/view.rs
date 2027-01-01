@@ -102,6 +102,9 @@ const REST: Duration = Duration::from_millis(120);
 /// What takes less than this is over before you turn to something else.
 const LONG: Duration = Duration::from_secs(10);
 
+/// A shell that has run for so long has started well.
+const STEADY: Duration = Duration::from_secs(30);
+
 /// The strip at the right edge for the scrollbar.
 const GUTTER: Pixels = px(12.);
 
@@ -116,6 +119,8 @@ pub struct TerminalView {
     /// The connection to the server has ended.
     pub lost: bool,
     started: Instant,
+    /// The shell ended with an error.
+    ended_badly: bool,
     /// A name you gave the tab, used instead of the automatic one.
     pub name: Option<String>,
     /// The program finished or rang the bell while you were looking elsewhere.
@@ -164,6 +169,8 @@ pub struct TerminalView {
     program_start: Option<reflow::Start>,
     /// What the shell's startup files had started before you typed anything.
     helpers: Option<Vec<u32>>,
+    /// What the shell was called then.
+    shell_name: Option<String>,
     checking: bool,
     /// More output came while a check was already waiting.
     check_again: bool,
@@ -241,6 +248,18 @@ fn typing_rows<T: EventListener>(screen: &Term<T>) -> Option<Pinned> {
     Some(Pinned { top, rows: bottom + 1 - top, has_line: is_edge(top) })
 }
 
+/// The selected text. Where a wide letter did not fit at the end of a row, the empty cell there stands
+/// for the letter on the next one.
+fn selected<T>(screen: &Term<T>) -> Option<String> {
+    let range = screen.selection.as_ref()?.to_range(screen)?;
+    let end = range.end;
+    let is_letter_below = screen.grid()[end].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+    if is_letter_below && !range.is_block && end.line < screen.bottommost_line() {
+        return Some(screen.bounds_to_string(range.start, GridPoint::new(end.line + 1, Column(1))));
+    }
+    screen.selection_to_string()
+}
+
 impl EventEmitter<TabEvent> for TerminalView {}
 
 /// Text on the screen can come from anywhere, so nothing that would run is opened.
@@ -307,6 +326,7 @@ impl TerminalView {
                 session,
                 focus: cx.focus_handle(),
                 started: Instant::now(),
+                ended_badly: false,
                 name: None,
                 waiting: false,
                 told: false,
@@ -336,6 +356,7 @@ impl TerminalView {
                 sent: Sent::new(),
                 program_start: None,
                 helpers: None,
+                shell_name: None,
                 checking: false,
                 check_again: false,
                 _events: task,
@@ -358,7 +379,9 @@ impl TerminalView {
             return (!self.lost).then(|| server.name.clone());
         }
         // Before you type anything, only the program in front can be yours.
-        self.running().or_else(|| process::job(self.session.shell, self.helpers.as_deref()?))
+        let shell = self.session.shell;
+        let job = self.running().or_else(|| process::job(shell, self.helpers.as_deref()?));
+        job.or_else(|| process::replaced(shell, self.shell_name.as_deref()?))
     }
 
     /// The program in front right now.
@@ -409,6 +432,7 @@ impl TerminalView {
             // This is how ssh says that it failed, rather than what you ran on the server.
             Event::ChildExit(status) => {
                 self.lost = self.server.is_some() && matches!(status.code(), Some(255) | None);
+                self.ended_badly = !status.success();
             }
             Event::Exit if self.lost => {
                 self.session.hang_up();
@@ -453,11 +477,17 @@ impl TerminalView {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.checking = false;
+            let Ok((terminal, shell)) = this.update(cx, |this, _| {
                 // A hidden tab is not drawn, so this is what lets it hear of new output.
                 this.session.caught_up();
-                let info = process::info(&this.session.terminal, this.session.shell);
+                (this.session.terminal.clone(), this.session.shell)
+            }) else {
+                return;
+            };
+            // A folder on a disk that does not answer must not hold up the windows.
+            let info = cx.background_executor().spawn(async move { process::info(&terminal, shell) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking = false;
                 if info != this.info {
                     if info.program != this.info.program {
                         this.working = false;
@@ -490,7 +520,10 @@ impl TerminalView {
     /// Sends something the user typed. You can go on reading further up while you type, unless you
     /// `run` it, because then you want to see what it does.
     fn send(&mut self, bytes: Vec<u8>, run: bool, cx: &mut Context<Self>) {
-        self.helpers.get_or_insert_with(|| process::jobs(self.session.shell));
+        if self.helpers.is_none() {
+            self.helpers = Some(process::jobs(self.session.shell));
+            self.shell_name = process::name(self.session.shell);
+        }
         if run && self.server.is_none() && self.running().is_none() {
             self.program_start = reflow::start(&self.session.screen.lock());
         }
@@ -530,14 +563,15 @@ impl TerminalView {
         Some(self.rest(&typed, cx)?.chars().take(typed.room).collect())
     }
 
-    /// The shell ended as soon as it began, so another one would do the same.
+    /// The shell ended before you typed anything, so another one would do the same.
     pub fn failed(&self) -> bool {
-        self.server.is_none() && self.helpers.is_none() && self.started.elapsed() < Duration::from_secs(3)
+        let limit = if self.ended_badly { STEADY } else { Duration::from_secs(3) };
+        self.server.is_none() && self.helpers.is_none() && self.started.elapsed() < limit
     }
 
     /// A shell that you have used, or that has run for longer than a broken one would.
     pub fn works(&self) -> bool {
-        self.server.is_none() && (self.helpers.is_some() || self.started.elapsed() >= Duration::from_secs(3))
+        self.server.is_none() && (self.helpers.is_some() || self.started.elapsed() >= STEADY)
     }
 
     pub fn has_selection(&self) -> bool {
@@ -575,7 +609,7 @@ impl TerminalView {
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = self.session.screen.lock().selection_to_string();
+        let text = selected(&self.session.screen.lock());
         if let Some(text) = text.filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1170,7 +1204,7 @@ impl TerminalView {
                 screen.selection = None;
             }
             #[cfg(target_os = "linux")]
-            if let Some(text) = screen.selection_to_string() {
+            if let Some(text) = selected(&screen) {
                 cx.write_to_primary(ClipboardItem::new_string(text));
             }
             drop(screen);

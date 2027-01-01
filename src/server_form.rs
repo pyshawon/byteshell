@@ -22,7 +22,8 @@ pub enum FormEvent {
 
 pub struct ServerForm {
     pub focus: FocusHandle,
-    before: Option<Server>,
+    /// As it was when the form opened. Nothing for a new one.
+    pub before: Option<Server>,
     /// Chosen once, so saving again after a problem does not make a second server.
     id: String,
     pub saving: bool,

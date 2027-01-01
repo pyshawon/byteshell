@@ -54,11 +54,13 @@ impl Dimensions for Size {
 
 impl From<Size> for WindowSize {
     fn from(size: Size) -> Self {
+        let most = u16::MAX as usize;
         Self {
             num_lines: size.rows as u16,
             num_cols: size.columns as u16,
-            cell_width: size.cell.0,
-            cell_height: size.cell.1,
+            // The whole window in pixels has to fit too. Zero means that it is not known.
+            cell_width: if size.columns * size.cell.0 as usize > most { 0 } else { size.cell.0 },
+            cell_height: if size.rows * size.cell.1 as usize > most { 0 } else { size.cell.1 },
         }
     }
 }
@@ -84,7 +86,7 @@ impl EventListener for Events {
 pub struct Session {
     pub screen: Arc<FairMutex<Term<Events>>>,
     pub size: Size,
-    pub terminal: OwnedFd,
+    pub terminal: Arc<OwnedFd>,
     pub shell: u32,
     /// Where `sftp` can join, if this is a server.
     pub control: Option<PathBuf>,
@@ -191,8 +193,8 @@ impl Session {
     pub fn hang_up(&mut self) {
         (self.control, self.secret) = (None, None);
         // Back from the full screen, no mouse reports or special keys, and a visible cursor.
-        const RESET: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\
-            \x1b[?1004l\x1b[?1l\x1b[?6l\x1b[?7h\x1b7\x1b[r\x1b8\x1b>\x1b[<99u\x1b(B\x1b[0m\x1b[?25h\r\n";
+        const RESET: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?2004l\
+            \x1b[?1004l\x1b[4l\x1b[?1l\x1b[?6l\x1b[?7h\x1b7\x1b[r\x1b8\x1b>\x1b[<99u\x1b(B\x1b[0m\x1b[?25h\r\n";
         let mut parser: Processor = Processor::new();
         parser.advance(&mut *self.screen.lock(), RESET);
     }
@@ -260,7 +262,7 @@ impl Session {
 }
 
 struct Running {
-    terminal: OwnedFd,
+    terminal: Arc<OwnedFd>,
     shell: u32,
     input: EventLoopSender,
 }
@@ -272,7 +274,7 @@ fn launch(
     size: Size,
 ) -> io::Result<Running> {
     let pty = tty::new(options, size.into(), 0)?;
-    let terminal = pty.file().as_fd().try_clone_to_owned()?;
+    let terminal = Arc::new(pty.file().as_fd().try_clone_to_owned()?);
     let shell = pty.child().id();
     let event_loop = EventLoop::new(screen.clone(), events.clone(), pty, true, false)?;
     let input = event_loop.channel();
@@ -587,11 +589,18 @@ mod tests {
         session.write(&b"kill %1; wait\n"[..]);
         wait("job end", || job().is_none());
 
+        // More pixels than the system can count are left out, and the rows still arrive.
+        let most = WindowSize::from(Size { columns: 100, rows: 3960, cell: (8, 17) });
+        assert_eq!((most.num_lines, most.cell_width, most.cell_height), (3960, 8, 0));
+
         session.resize(Size { columns: 61, rows: 17, cell: (8, 17) });
         session.write(&b"stty size\n"[..]);
         wait("resize", || text(&session).contains("17 61"));
 
-        session.write(&b"exit\n"[..]);
+        let before = process::name(session.shell).unwrap();
+        assert_eq!(process::replaced(session.shell, &before), None);
+        session.write(&b"exec sleep 1\n"[..]);
+        wait("exec", || process::replaced(session.shell, &before).as_deref() == Some("sleep"));
         wait_for_exit(&mut events);
     }
 }

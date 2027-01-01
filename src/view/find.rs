@@ -10,7 +10,7 @@ use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, KeyDownEvent, MouseButton, Subscription, Window, div};
 
-use super::{Look, TerminalView};
+use super::{Look, TerminalView, selected};
 use crate::field::{FieldEvent, TextField};
 use crate::icons::{self, icon};
 use crate::theme::{hsla, ui};
@@ -76,14 +76,21 @@ pub fn matches<T>(screen: &Term<T>, search: &mut RegexSearch, from: i32, to: i32
         return Vec::new();
     }
     let (start, end) = (Point::new(from, Column(0)), Point::new(to, screen.last_column()));
-    let found = RegexIter::new(start, end, Direction::Right, screen, search);
-    found.map(|found| (*found.start(), *found.end())).collect()
+    let mut found: Vec<(Point, Point)> = Vec::new();
+    for next in RegexIter::new(start, end, Direction::Right, screen, search) {
+        // A wide letter at the very end makes the search miss it, and then it starts over without end.
+        if *next.start() > end || found.last().is_some_and(|last| *next.start() <= last.0) {
+            break;
+        }
+        found.push((*next.start(), *next.end()));
+    }
+    found
 }
 
 impl TerminalView {
     /// Opens the search, with the text you have selected if it is on one line.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.session.screen.lock().selection_to_string();
+        let selected = selected(&self.session.screen.lock());
         let selected = selected.filter(|text| !text.trim().is_empty() && !text.trim_end().contains('\n'));
         // The match you were at is selected too. It may have capitals that you did not type.
         let selected = selected.filter(|text| text.to_lowercase() != self.searched.to_lowercase());
@@ -250,6 +257,23 @@ mod tests {
         assert_eq!(screen.selection_to_string().as_deref(), Some("A.B"));
         assert!(step(&mut screen, &mut search("a.B").unwrap(), Step::Up).is_none());
         assert!(screen.selection.is_none());
+    }
+
+    /// The library's own search starts over again and again here.
+    #[test]
+    fn ends_at_a_wide_letter_that_did_not_fit() {
+        let screen = screen(&format!("P\r\n\r\n\r\n{}界", "x".repeat(19)));
+        let at = (0..3).find(|&line| screen.grid()[Line(line)][Column(0)].c == 'x').unwrap();
+        for (from, to) in [(-9, at), (at, at), (-9, 9), (at + 1, 9)] {
+            assert!(matches(&screen, &mut search("界").unwrap(), from, to).len() <= 1);
+        }
+        assert_eq!(matches(&screen, &mut search("x").unwrap(), -9, at).len(), 19);
+        // Copying up to the empty cell takes the letter that stands for it.
+        let mut screen = screen;
+        let mut row = Selection::new(SelectionType::Simple, Point::new(Line(at), Column(0)), Side::Left);
+        row.update(Point::new(Line(at), Column(19)), Side::Right);
+        screen.selection = Some(row);
+        assert_eq!(selected(&screen), Some("x".repeat(19) + "界"));
     }
 
     #[test]

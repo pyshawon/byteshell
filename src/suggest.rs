@@ -2,6 +2,7 @@
 //! shell keeps anyway, and what you run in this app; nothing is written or sent.
 
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -54,7 +55,7 @@ impl History {
     pub fn load(&mut self, file: &Path, is_zsh: bool) {
         if !self.is_loaded
             && file.is_absolute()
-            && let Ok(text) = fs::read(file)
+            && let Ok(text) = end_of(file)
         {
             self.is_loaded = true;
             let since = std::mem::replace(&mut self.commands, commands(&text, is_zsh));
@@ -82,6 +83,21 @@ impl History {
         }
         self.commands.iter().rev().find_map(|known| known.strip_prefix(typed).filter(|rest| !rest.is_empty()))
     }
+}
+
+/// The last part of a file, from the start of a line. A history can be huge, and the newest is at the end.
+fn end_of(file: &Path) -> io::Result<Vec<u8>> {
+    const MOST_BYTES: u64 = 2_000_000;
+    let mut file = fs::File::open(file)?;
+    let skipped = file.metadata()?.len().saturating_sub(MOST_BYTES);
+    file.seek(SeekFrom::Start(skipped))?;
+    let mut text = Vec::new();
+    file.take(MOST_BYTES).read_to_end(&mut text)?;
+    if skipped > 0 {
+        let first = text.iter().position(|&byte| byte == b'\n').map_or(text.len(), |end| end + 1);
+        text.drain(..first);
+    }
+    Ok(text)
 }
 
 /// The commands in a history file. Those of several lines are left out: only one line is suggested.
@@ -288,6 +304,17 @@ mod tests {
         assert_eq!(commands(timed, false), ["ls"]);
         let plain = b"git commit -m \"a\nb\"\necho \"it's\" 'x\\' \\\"\nls\n";
         assert_eq!(commands(plain, false), ["echo \"it's\" 'x\\' \\\"", "ls"]);
+    }
+
+    #[test]
+    fn reads_only_the_end_of_a_huge_history() {
+        let file = std::env::temp_dir().join(format!("byteshell-history-{}", std::process::id()));
+        fs::write(&file, "echo old\n".to_string() + &"ls\n".repeat(1_000_000) + "echo new\n").unwrap();
+        let text = end_of(&file).unwrap();
+        assert!(text.len() <= 2_000_000 && text.starts_with(b"ls\n") && text.ends_with(b"echo new\n"));
+        fs::write(&file, "a\nb\n").unwrap();
+        assert_eq!(end_of(&file).unwrap(), b"a\nb\n");
+        fs::remove_file(file).unwrap();
     }
 
     #[test]

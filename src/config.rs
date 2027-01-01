@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 use std::{fs, io};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,7 +106,28 @@ pub fn forget(name: &str) -> io::Result<()> {
     change_file(|text| without(text, name))
 }
 
+/// One change at a time, also of another Byteshell: each writes the whole file as it has read it.
+pub fn alone<R>(work: impl FnOnce() -> R) -> R {
+    let open = |folder: PathBuf| {
+        fs::create_dir_all(&folder).ok()?;
+        fs::File::create(folder.join("lock")).ok()
+    };
+    let lock = folder().and_then(open);
+    // A change takes no time. One that hangs must not hold up this one for long.
+    for _ in 0..50 {
+        match lock.as_ref().map(fs::File::try_lock) {
+            Some(Err(fs::TryLockError::WouldBlock)) => std::thread::sleep(Duration::from_millis(10)),
+            _ => break,
+        }
+    }
+    work()
+}
+
 fn change_file(change: impl FnOnce(&str) -> String) -> io::Result<()> {
+    alone(|| change_file_now(change))
+}
+
+fn change_file_now(change: impl FnOnce(&str) -> String) -> io::Result<()> {
     let folder = folder().ok_or_else(|| io::Error::other("no home folder"))?;
     fs::create_dir_all(&folder)?;
     let path = folder.join("config");

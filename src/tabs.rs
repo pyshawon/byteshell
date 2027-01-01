@@ -245,6 +245,8 @@ impl Workspace {
     fn remove_pane(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.place_of(view) else { return };
         let had_keyboard = view.read(cx).focus.contains_focused(window, cx);
+        // A menu that is open may be about it.
+        self.menu = None;
         let tab = &mut self.tabs[index];
         let Some(other) = tab.other.take() else { return self.remove_tab(index, window, cx) };
         // The name you are typing is for what stays.

@@ -1,12 +1,13 @@
 //! The files beside a terminal: of the folder a shell is in, or on a server. For a server this uses
 //! the system's `sftp` over the connection the tab already has, so it never signs in by itself.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use futures::channel::oneshot;
@@ -86,6 +87,8 @@ pub struct Files {
     changed: Option<SystemTime>,
     /// To be shown when the one being read is done.
     next: Option<PathBuf>,
+    /// The connection to the server that the list is from.
+    control: Option<PathBuf>,
     /// The folder shown, or empty before the first one arrives.
     folder: String,
     entries: Vec<Entry>,
@@ -114,6 +117,7 @@ impl Files {
             followed: None,
             changed: None,
             next: None,
+            control: None,
             folder: String::new(),
             entries: Vec::new(),
             picked: None,
@@ -175,38 +179,55 @@ impl Files {
         if self.local {
             return self.read(PathBuf::from(folder), window, cx);
         }
+        if self.busy {
+            return;
+        }
+        let Some(control) = self.connection(cx) else {
+            return self.not_opened(NOT_CONNECTED.into(), cx);
+        };
         let go = if folder.is_empty() {
             Ok(String::new())
         } else {
             quote(&folder).map(|path| format!("cd {path}\n"))
         };
         let script = go.map(|go| format!("{go}pwd\nls -lan\n"));
-        self.run(
-            move |control: &Path| sftp(control, &script?),
-            "Opening…",
-            window,
-            cx,
-            |this, result, window, cx| match result {
-                Ok(text) => {
-                    let (folder, entries) = parse(&text);
-                    if folder != this.folder {
-                        this.picked = None;
-                    }
-                    (this.folder, this.entries) = (folder, entries);
-                    this.status = this.after.take().unwrap_or_default();
-                    let dropped = std::mem::take(&mut this.dropped);
-                    if !dropped.is_empty() {
-                        this.upload(dropped, window, cx);
-                    }
+        let own = control.clone();
+        let work = move || sftp(&control, &script?);
+        self.start(work, "Opening…", window, cx, |this, result, window, cx| match result {
+            Ok(text) => {
+                let (folder, entries) = parse(&text);
+                if folder != this.folder {
+                    this.picked = None;
                 }
-                Err(problem) => {
-                    this.dropped.clear();
-                    this.status = this.after.take().unwrap_or_else(|| problem.into());
+                (this.folder, this.entries, this.control) = (folder, entries, Some(own));
+                this.status = this.after.take().unwrap_or_default();
+                let dropped = std::mem::take(&mut this.dropped);
+                if !dropped.is_empty() {
+                    this.upload(dropped, window, cx);
                 }
-            },
-        );
+            }
+            Err(problem) => {
+                if this.control != Some(own) {
+                    // The list is from an earlier connection, maybe even to another server.
+                    (this.folder, this.entries, this.picked) = Default::default();
+                }
+                this.not_opened(problem, cx);
+            }
+        });
     }
 
+    fn not_opened(&mut self, problem: String, cx: &mut Context<Self>) {
+        self.dropped.clear();
+        self.status = self.after.take().unwrap_or_else(|| problem.into());
+        cx.notify();
+    }
+
+    /// Where `sftp` can join, while the terminal is connected.
+    fn connection(&self, cx: &Context<Self>) -> Option<PathBuf> {
+        self.terminal.upgrade()?.read(cx).control().filter(|path| path.exists())
+    }
+
+    /// Does something with what is in the list.
     fn run(
         &mut self,
         work: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
@@ -218,11 +239,16 @@ impl Files {
         if self.busy || self.local {
             return;
         }
-        let control = self.terminal.upgrade().and_then(|terminal| terminal.read(cx).control());
-        let Some(control) = control.filter(|path| path.exists()) else {
-            return then(self, Err("Not connected yet. Sign in, then press ↻.".into()), window, cx);
+        let problem = match self.connection(cx) {
+            Some(control) if self.control.as_ref() == Some(&control) => {
+                return self.start(move || work(&control), doing, window, cx, then);
+            }
+            // It may be another server by now than the one in the list.
+            Some(_) => "This is a new connection. Press ↻ first.",
+            None => NOT_CONNECTED,
         };
-        self.start(move || work(&control), doing, window, cx, then);
+        then(self, Err(problem.into()), window, cx);
+        cx.notify();
     }
 
     /// Does something slow without holding up the window.
@@ -302,7 +328,7 @@ impl Files {
         let Some(folder) = std::env::home_dir().map(|home| home.join("Downloads")) else { return };
         // Under another name until it is complete.
         let id = crate::servers::Server::new_id();
-        let part = folder.join(format!(".byteshell-{}-{id}", std::process::id()));
+        let part = folder.join(format!("{DOWNLOAD}{}-{id}", std::process::id()));
         let local = part.join("copy");
         // The `-` goes on when something in a folder may not be read. A lost connection still fails.
         let get = if entry.what == What::File { "get" } else { "-get -r" };
@@ -313,11 +339,11 @@ impl Files {
         // All of it happens in the background, so it also finishes if you close the panel.
         let work = move |control: &Path| {
             let script = script?;
-            crate::servers::remove_left_over(&folder, ".byteshell-");
-            UNFINISHED.lock().unwrap_or_else(PoisonError::into_inner).push(part.clone());
+            crate::servers::remove_left_over(&folder, DOWNLOAD);
             fs::create_dir_all(&folder)
                 .and_then(|()| fs::create_dir(&part))
                 .map_err(|error| error.to_string())?;
+            UNFINISHED.lock().unwrap_or_else(PoisonError::into_inner).push(part.clone());
             let copied = sftp(control, &script);
             // A copy of a read-only folder is read-only too, and could not be moved or removed.
             make_writable(&local);
@@ -330,8 +356,7 @@ impl Files {
                 if !local.exists() || (local.is_file() && not_copied(&text) > 0) {
                     return Err(reason(&text).unwrap_or("It could not be copied.").into());
                 }
-                let place = unused(&folder, &name);
-                fs::rename(&local, &place).map_err(|error| error.to_string())?;
+                let place = move_to(&local, &folder, &name).map_err(|error| error.to_string())?;
                 let name = place.file_name().unwrap_or_default().to_string_lossy();
                 Ok(format!("Saved in Downloads: {name}{}", left_out(&text)))
             });
@@ -348,22 +373,29 @@ impl Files {
     fn choose_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = PathPromptOptions {
             files: true,
-            directories: true,
+            // Linux has a window for files or one for folders. Folders can be dropped here.
+            directories: cfg!(target_os = "macos"),
             multiple: true,
             prompt: Some("Upload".into()),
         };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await {
-                let _ = this.update_in(cx, |this, window, cx| this.upload(paths, window, cx));
-            }
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(paths))) => this.upload(paths, window, cx),
+                Ok(Err(error)) => {
+                    this.status = format!("Files cannot be chosen here: {error}. Drop them instead.").into();
+                    cx.notify();
+                }
+                _ => {}
+            });
         })
         .detach();
     }
 
     pub fn upload(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy && self.folder.is_empty() {
-            self.dropped = paths;
+            self.dropped.extend(paths);
             return;
         }
         if self.busy || self.folder.is_empty() {
@@ -372,8 +404,9 @@ impl Files {
         }
         let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned());
         let names: Vec<String> = paths.iter().filter_map(name).collect();
-        if let Some(twice) = names.iter().enumerate().find(|(index, name)| names[..*index].contains(name)) {
-            self.status = format!("Two of these are called {}. Upload them one at a time.", twice.1).into();
+        let mut seen = HashSet::new();
+        if let Some(twice) = names.iter().find(|name| !seen.insert(*name)) {
+            self.status = format!("Two of these are called {twice}. Upload them one at a time.").into();
             return cx.notify();
         }
         // The server itself says what is there. The list here may be old, or spell a name differently.
@@ -415,7 +448,9 @@ impl Files {
         }
         let names: Vec<String> = there.into_iter().map(|(name, _)| name).collect();
         let question = format!("Replace {} on the server?", names.join(", "));
-        let detail = format!("In {folder}. This cannot be undone.");
+        let detail = format!(
+            "In {folder}. This cannot be undone, and if the connection is lost halfway, only a part is there."
+        );
         let answer =
             window.prompt(PromptLevel::Warning, &question, Some(&detail), &["Replace", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -435,6 +470,7 @@ impl Files {
                 format!("put -r {from} {}\n", quote(&format!("{folder}/"))?)
             } else {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
+                // Straight to its own name: that keeps the owner, permissions and links of one that is there.
                 format!("put {from} {}\n", quote(&format!("{folder}/{name}"))?)
             })
         };
@@ -448,7 +484,10 @@ impl Files {
         let work = move |control: &Path| {
             // sftp sends them in order, and stops at the first one that fails.
             let rest = if several { ". The files after this one were not uploaded." } else { "" };
-            sftp(control, &script?).map_err(|problem| problem + rest)
+            sftp(control, &script?).map_err(|problem| {
+                let part = if problem == LOST { " A file may be there only in part." } else { "" };
+                problem + part + rest
+            })
         };
         self.run(work, format!("Uploading {what}…"), window, cx, move |this, result, window, cx| {
             let status: SharedString = match result {
@@ -641,7 +680,13 @@ fn sort(entries: &mut [Entry]) {
     entries.sort_by_cached_key(|entry| (entry.what != What::Folder, entry.name.to_lowercase()));
 }
 
-/// Where downloads are kept until they are complete.
+const NOT_CONNECTED: &str = "Not connected yet. Sign in, then press ↻.";
+const LOST: &str = "The connection was lost.";
+
+/// How the folders begin that downloads are in until they are complete.
+const DOWNLOAD: &str = ".byteshell-download-";
+
+/// Where downloads are until they are complete.
 static UNFINISHED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Every `sftp` at work now.
@@ -697,16 +742,25 @@ fn talk(mut command: Command, script: &str) -> Result<String, String> {
             scope.spawn(|| stderr.as_mut().map(|stderr| stderr.read_to_end(&mut problems)));
             stdout.as_mut().map(|stdout| stdout.read_to_end(&mut text))
         });
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = running.iter().position(|child| child.id() == id).ok_or(io::ErrorKind::NotFound)?;
-        let status = running.swap_remove(index).wait()?;
+        // It can go on for a while after its last word. Others need the list meanwhile.
+        let status = loop {
+            let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+            let index = running.iter().position(|child| child.id() == id).ok_or(io::ErrorKind::NotFound)?;
+            if let Some(status) = running[index].try_wait()? {
+                // It has ended, so this does not wait.
+                let _ = running.swap_remove(index).wait();
+                break status;
+            }
+            drop(running);
+            std::thread::sleep(Duration::from_millis(5));
+        };
         Ok((status, text, problems))
     };
     let (status, text, problems) = run().map_err(|error| error.to_string())?;
     if status.success() {
         return Ok(String::from_utf8_lossy(&[text, problems].concat()).into());
     }
-    Err(reason(&String::from_utf8_lossy(&problems)).unwrap_or("The connection was lost.").into())
+    Err(reason(&String::from_utf8_lossy(&problems)).unwrap_or(LOST).into())
 }
 
 /// How sftp says that a copy stopped halfway, such as on a full disk. The last two are from older versions.
@@ -807,7 +861,8 @@ fn left_out(text: &str) -> String {
 /// Every path goes through here. sftp undoes the quotes, for `*` and `?` too, but a line break would
 /// start a new command, and `!` runs those on this computer. So a name with one is refused.
 fn quote(path: &str) -> Result<String, String> {
-    if path.contains(char::is_control) {
+    // The last is what stands for letters that were not text, so the real name is not known.
+    if path.contains(|c: char| c.is_control() || c == '\u{fffd}') {
         let name: String = path.rsplit('/').next().unwrap_or(path).escape_debug().collect();
         return Err(format!(
             "“{name}” has a line break or other hidden letter in its name. Rename it first."
@@ -875,6 +930,41 @@ fn size(bytes: u64) -> String {
     format!("{size:.1} TB")
 }
 
+/// Moves something into a folder, under a name that is not used there.
+fn move_to(from: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    loop {
+        let place = unused(folder, name);
+        match rename_new(from, &place) {
+            // Another download was faster.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error)
+                if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)) =>
+            {
+                // This disk cannot do both in one step.
+                return fs::rename(from, &place).map(|()| place);
+            }
+            done => return done.map(|()| place),
+        }
+    }
+}
+
+/// Fails if there is something at `to`.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let (from, to) = (CString::new(from.as_os_str().as_bytes())?, CString::new(to.as_os_str().as_bytes())?);
+    #[cfg(target_os = "macos")]
+    // SAFETY: both are paths that end with a zero byte.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    // SAFETY: the same.
+    let result = unsafe {
+        let here = libc::AT_FDCWD;
+        libc::renameat2(here, from.as_ptr(), here, to.as_ptr(), libc::RENAME_NOREPLACE)
+    };
+    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// `log 2.txt` if there already is a `log.txt`.
 fn unused(folder: &Path, name: &str) -> PathBuf {
     let (stem, end) = match name.rfind('.') {
@@ -929,6 +1019,38 @@ mod tests {
         assert_eq!(reason("l: not a regular file\n"), Some("l: not a regular file"));
         assert_eq!(reason("sftp> get x\n"), None);
         assert_eq!(not_copied("mkdir /a/caf?: Illegal byte sequence\nmkdir /b: Permission denied\n"), 2);
+    }
+
+    #[test]
+    fn no_download_replaces_another() {
+        let root = std::env::temp_dir().join(format!("byteshell-move-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let names = std::thread::scope(|scope| {
+            let move_one = |number: usize| {
+                let from = root.join(format!("from{number}"));
+                fs::write(&from, number.to_string()).unwrap();
+                move_to(&from, &root, "report.txt").unwrap()
+            };
+            let all: Vec<_> = (0..20).map(|number| scope.spawn(move || move_one(number))).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect::<HashSet<_>>()
+        });
+        assert_eq!(names.len(), 20);
+        let kept: HashSet<String> = names.iter().map(|name| fs::read_to_string(name).unwrap()).collect();
+        assert_eq!(kept.len(), 20);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Something that has said all but does not end must not keep others from the list.
+    #[test]
+    fn waits_without_the_lock() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec <&- >&- 2>&-; sleep 1"]);
+        let slow = std::thread::spawn(move || talk(command, ""));
+        std::thread::sleep(Duration::from_millis(400));
+        let start = std::time::Instant::now();
+        drop(RUNNING.lock().unwrap_or_else(PoisonError::into_inner));
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert!(slow.join().unwrap().is_ok());
     }
 
     /// Talks to the system's own sftp server directly, without a connection.

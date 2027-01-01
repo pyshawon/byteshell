@@ -145,10 +145,8 @@ impl Work {
 fn remove_left_over(parent: &Path) {
     for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let owner =
-            name.to_str().and_then(|name| name.strip_prefix(".byteshell-update-")?.parse::<i32>().ok());
-        // SAFETY: signal 0 is not sent; this only asks whether the process is there.
-        if owner.is_some_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } != 0) {
+        let owner = name.to_str().and_then(|name| name.strip_prefix(".byteshell-update-"));
+        if owner.is_some_and(servers::is_gone) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -314,14 +312,15 @@ pub fn running(cx: &App) -> Option<String> {
     matches!(state, State::Fetching(_)).then(|| "the update".into())
 }
 
-/// Starts the app that is in the place of this one now, with the same tabs.
-pub fn restart(own: SavedWindow, cx: &mut App) {
-    let arguments = saved::hand_over(own, cx);
+/// Starts the app that is in the place of this one now, with the same tabs. Not if those would be lost.
+pub fn restart(own: SavedWindow, cx: &mut App) -> io::Result<()> {
+    let arguments = saved::hand_over(own, cx)?;
     cx.set_restart_arguments(arguments);
     if let Some(Place::Bundle(path) | Place::Installed(path)) = own_place() {
         cx.set_restart_path(path);
     }
     cx.restart();
+    Ok(())
 }
 
 impl Workspace {

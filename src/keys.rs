@@ -116,6 +116,16 @@ pub fn mouse(
         let end = if pressed { 'M' } else { 'm' };
         return Some(format!("\x1b[<{button};{};{}{end}", column + 1, row + 1).into_bytes());
     }
+    if mode.contains(TermMode::UTF8_MOUSE) {
+        let button = if pressed { button } else { (button & !3) | 3 };
+        let mut report = vec![0x1b, b'[', b'M', button + 32];
+        for place in [column, row] {
+            // This form has two bytes at most.
+            let place = char::from_u32(place as u32 + 33).filter(|place| place.len_utf8() <= 2)?;
+            report.extend(place.encode_utf8(&mut [0; 2]).as_bytes());
+        }
+        return Some(report);
+    }
     // The old form has one byte per number, so it cannot reach past column 223.
     let (column, row) = (u8::try_from(column + 33).ok()?, u8::try_from(row + 33).ok()?);
     let button = if pressed { button } else { (button & !3) | 3 };
@@ -138,9 +148,10 @@ pub fn has_several_lines(text: &str) -> bool {
 }
 
 /// A path as a shell reads it, like the one other terminals type when you drop a file on them.
-/// Nothing if its name has a line break or the like, because that could run as a command.
+/// Nothing if its name has a line break or the like, because that could run as a command, or letters
+/// that were not text, because then this is not its name.
 pub fn shell_path(path: &str) -> Option<String> {
-    if path.is_empty() || path.contains(char::is_control) {
+    if path.is_empty() || path.contains(|c: char| c.is_control() || c == '\u{fffd}') {
         return None;
     }
     let mut typed = String::with_capacity(path.len());
@@ -208,6 +219,9 @@ mod tests {
         assert_eq!(mouse(0, false, 4, 2, none, TermMode::SGR_MOUSE).unwrap(), b"\x1b[<0;5;3m");
         assert_eq!(mouse(0, true, 0, 0, none, TermMode::NONE).unwrap(), b"\x1b[M !!");
         assert_eq!(mouse(0, true, 300, 0, none, TermMode::NONE), None);
+        assert_eq!(mouse(0, true, 95, 0, none, TermMode::UTF8_MOUSE).unwrap(), b"\x1b[M \xc2\x80!");
+        assert_eq!(mouse(0, true, 300, 0, none, TermMode::UTF8_MOUSE).unwrap(), b"\x1b[M \xc5\x8d!");
+        assert_eq!(mouse(0, true, 3000, 0, none, TermMode::UTF8_MOUSE), None);
     }
 
     #[test]

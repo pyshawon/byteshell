@@ -74,11 +74,17 @@ impl Workspace {
     ) {
         let login = sign_in(&server, cx);
         let moves = self.moves;
+        let beside = beside.map(|view| view.downgrade());
         cx.spawn_in(window, async move |this, cx| {
             let login = login.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if beside.is_some() {
                     this.splitting = false;
+                }
+                let found = beside.as_ref().and_then(|view| view.upgrade());
+                if beside.is_some() && found.as_ref().and_then(|view| this.place_of(view)).is_none() {
+                    // You closed it meanwhile.
+                    return;
                 }
                 let size = this.active_view().map(|view| view.read(cx).size()).unwrap_or_default();
                 // You may be typing somewhere else by now, and that must not end up on the server.
@@ -90,7 +96,7 @@ impl Workspace {
                     || this.active_view().is_some_and(|view| view.read(cx).is_searching(window, cx));
                 let view = TerminalView::connect(server, login, size, cx);
                 let moves = this.moves;
-                this.insert(view, beside.as_ref(), !elsewhere, window, cx);
+                this.insert(view, found.as_ref(), !elsewhere, window, cx);
                 // That was not you, so another connection that you asked for may still come to the front.
                 this.moves = moves;
             });
@@ -107,9 +113,11 @@ impl Workspace {
     pub fn reconnect(&mut self, view: Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = view.read(cx).server.as_ref().map(|server| self.latest(server)) else { return };
         let login = sign_in(&server, cx);
+        let view = view.downgrade();
         cx.spawn_in(window, async move |this, cx| {
             let login = login.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let Some(view) = view.upgrade().filter(|view| this.place_of(view).is_some()) else { return };
                 if let Err(error) = view.update(cx, |view, cx| view.reconnect(server, login, cx)) {
                     this.tell("ssh could not be started", &error.to_string(), window, cx);
                 }
@@ -302,10 +310,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((key, path)) = key.zip(server.key_file()) {
-            if let Err(error) = servers::save_key(&path, &key) {
-                return self.form_problem(format!("The key could not be saved: {error}"), cx);
+        let form = self.form.as_ref().map(|(form, _)| form.clone());
+        let before = form.as_ref().and_then(|form| form.read(cx).before.clone());
+        if let Err(error) = servers::check(&server, before.as_ref()) {
+            if let Ok(servers) = servers::load() {
+                self.share_servers(servers, None, cx);
             }
+            return self.form_problem(format!("The server could not be saved: {error}."), cx);
+        }
+        if let Some(path) = server.key_file().filter(|_| key.is_some()) {
             server.key = path.to_string_lossy().into();
         }
         let own_key = server.key_file().filter(|path| path.exists());
@@ -326,9 +339,18 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let stored = stored.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // You may have closed the form meanwhile, and opened another.
+                let is_open = this.form.as_ref().map(|(form, _)| form) == form.as_ref();
+                let problem =
+                    |this: &mut Self, problem: String, window: &mut Window, cx: &mut Context<Self>| {
+                        match is_open {
+                            true => this.form_problem(problem, cx),
+                            false => this.tell("A server was not saved", &problem, window, cx),
+                        }
+                    };
                 if let Err(error) = stored {
                     let hint = "Leave it empty to be asked each time you connect.";
-                    let problem = if MAC {
+                    let why = if MAC {
                         format!("The password could not be saved. {hint} ({error})")
                     } else {
                         format!(
@@ -336,17 +358,14 @@ impl Workspace {
                              Keyring or KWallet. {hint} ({error})"
                         )
                     };
-                    return this.form_problem(problem, cx);
+                    return problem(this, why, window, cx);
                 }
-                let saved =
-                    servers::update(|servers| match servers.iter_mut().find(|known| known.id == server.id) {
-                        Some(known) => *known = server.clone(),
-                        None => servers.push(server.clone()),
-                    });
-                match saved {
+                match servers::store(&server, before.as_ref(), key.as_deref()) {
                     Ok(servers) => {
                         this.share_servers(servers, Some(server.clone()), cx);
-                        this.close_front(window, cx);
+                        if is_open {
+                            this.close_front(window, cx);
+                        }
                         if had_password && !server.password {
                             this.forget_password(&server, window, cx);
                         }
@@ -354,7 +373,9 @@ impl Workspace {
                             this.tell("The old key could not be deleted", &error.to_string(), window, cx);
                         }
                     }
-                    Err(error) => this.form_problem(format!("The server could not be saved: {error}"), cx),
+                    Err(error) => {
+                        problem(this, format!("The server could not be saved: {error}"), window, cx);
+                    }
                 }
             });
         })
@@ -399,7 +420,11 @@ impl Workspace {
         let question = format!("Delete {}?", server.name);
         let detail = format!("This only removes it from this app.{with}");
         self.ask(&question, &detail, "Delete", window, cx, move |this, window, cx| {
-            match servers::update(|servers| servers.retain(|known| known.id != server.id)) {
+            let deleted = servers::update(|servers| {
+                servers.retain(|known| known.id != server.id);
+                Ok(())
+            });
+            match deleted {
                 Ok(servers) => this.share_servers(servers, None, cx),
                 Err(error) => {
                     return this.form_problem(format!("The server could not be deleted: {error}"), cx);

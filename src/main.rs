@@ -108,7 +108,8 @@ struct Workspace {
     note: Option<String>,
     sidebar_width: f32,
     files_width: f32,
-    saving: Option<gpui::Task<()>>,
+    /// The widths of the sidebar and of the files, on their way to the settings.
+    saving: [Option<gpui::Task<()>>; 2],
     /// The window's name, which the Dock lists.
     title: String,
     /// Its tabs as they were last saved.
@@ -153,7 +154,7 @@ impl Workspace {
             note: None,
             sidebar_width: config.sidebar_width,
             files_width: config.files_width,
-            saving: None,
+            saving: [None, None],
             title: String::new(),
             remembered: SavedWindow::default(),
             menu: None,
@@ -172,6 +173,10 @@ impl Workspace {
         if workspace.tabs.is_empty() {
             workspace.add_tab(window, cx);
         }
+        if let Some(problem) = saved::problem() {
+            let why = format!("They are not saved either, until this works again: {problem}");
+            workspace.tell("Your tabs could not be read", &why, window, cx);
+        }
         match servers::load() {
             Ok(servers) => workspace.show_servers(servers),
             Err(error) => workspace.tell("Your servers could not be read", &error.to_string(), window, cx),
@@ -188,6 +193,8 @@ impl Workspace {
         if index < self.tabs.len() {
             self.moves += 1;
             self.active = index;
+            // What is in it is for the tab that was in front.
+            self.menu = None;
             self.tabs_scroll.scroll_to_item(index);
             self.settings = None;
             self.finder = None;
@@ -211,7 +218,7 @@ impl Workspace {
         self.select(index, window, cx);
         let Some(tab) = self.active_view().cloned() else { return };
         self.folded = false;
-        let before = self.tabs[index].name(cx);
+        let Some(before) = self.tabs.get(index).map(|tab| tab.name(cx)) else { return };
         let field = cx.new(|cx| TextField::new(before.clone(), cx));
         let focus = field.read(cx).focus.clone();
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| {
@@ -297,7 +304,13 @@ impl Workspace {
             running.extend(other.read(cx).map(|other| other.running(cx)).unwrap_or_default());
         }
         let quit = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            if restart { updates::restart(this.saved(window, cx), cx) } else { cx.quit() }
+            if !restart {
+                return cx.quit();
+            }
+            if let Err(error) = updates::restart(this.saved(window, cx), cx) {
+                let why = format!("The tabs could not be saved for the new one: {error}");
+                this.tell("Byteshell did not restart", &why, window, cx);
+            }
         };
         if running.is_empty() {
             return quit(self, window, cx);
@@ -357,7 +370,8 @@ impl Workspace {
 
     fn terminal_menu(&mut self, at: Point<Pixels>, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
         let selected = view.read(cx).has_selection();
-        let can_paste = cx.read_from_clipboard().and_then(|item| item.text()).is_some();
+        // On Linux this asks the app you copied from, and waits if that one hangs.
+        let can_paste = !MAC || cx.read_from_clipboard().and_then(|item| item.text()).is_some();
         let keys = |mac, linux| if MAC { mac } else { linux };
         let items = vec![
             item("Copy", keys("⌘C", "Ctrl+Shift+C"), selected, |this, _, cx| {
@@ -596,7 +610,7 @@ impl Workspace {
         }
         cx.notify();
         // Saved when the mouse rests, and not at every step.
-        self.saving = Some(cx.spawn(async move |_, cx| {
+        self.saving[(edge == Edge::Files) as usize] = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             cx.update(|cx| {
                 cx.global_mut::<Look>().config.set(name, &width.to_string());
@@ -814,6 +828,8 @@ impl Workspace {
         let renaming = self.renaming.as_ref().filter(|rename| tab.has(&rename.tab));
         let field = renaming.map(|rename| rename.field.clone());
         let initial = name.trim_start_matches(['~', '/', '.']).chars().next().or(name.chars().next());
+        let (clicked, menu_for, closed) =
+            (tab.pane.view.clone(), tab.pane.view.clone(), tab.pane.view.clone());
 
         div()
             .id(("tab", index))
@@ -830,6 +846,8 @@ impl Workspace {
             .when(is_active, |tab| tab.bg(highlight))
             .hover(move |style| style.bg(highlight))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // Another tab may have closed since this was drawn.
+                let Some(index) = this.place_of(&clicked) else { return };
                 if event.click_count() == 2 {
                     this.start_rename(index, window, cx);
                 } else {
@@ -839,7 +857,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.tab_menu(event.position, index, window, cx);
+                    if let Some(index) = this.place_of(&menu_for) {
+                        this.tab_menu(event.position, index, window, cx);
+                    }
                 }),
             )
             .child(div().relative().flex_none().child(tile(picture, color, is_bright, &theme)).when(
@@ -910,7 +930,9 @@ impl Workspace {
                         .hover(move |style| style.bg(ink.opacity(0.1)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.close_tab(index, true, window, cx);
+                            if let Some(index) = this.place_of(&closed) {
+                                this.close_tab(index, true, window, cx);
+                            }
                         }))
                         .child(icon(icons::CLOSE, ui(15.), dim)),
                 )

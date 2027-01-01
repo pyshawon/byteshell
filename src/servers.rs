@@ -138,13 +138,61 @@ pub fn load() -> io::Result<Vec<Server>> {
 }
 
 /// Changes the list as it is on disk now. A list that cannot be read is never written over.
-pub fn update(change: impl FnOnce(&mut Vec<Server>)) -> io::Result<Vec<Server>> {
-    let mut servers = load()?;
-    change(&mut servers);
-    let path = file()?;
-    path.parent().map_or(Ok(()), fs::create_dir_all)?;
-    config::replace(&path, &write(&servers))?;
-    Ok(servers)
+pub fn update(change: impl FnOnce(&mut Vec<Server>) -> io::Result<()>) -> io::Result<Vec<Server>> {
+    config::alone(|| {
+        let mut servers = load()?;
+        let path = file()?;
+        path.parent().map_or(Ok(()), fs::create_dir_all)?;
+        // One with a mistake in it is not in the list, and would be gone from the file.
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        if text.lines().filter(|line| line.trim().starts_with('[')).count() > servers.len() {
+            save_backup(&path.with_extension("old"), &text)?;
+        }
+        change(&mut servers)?;
+        config::replace(&path, &write(&servers))?;
+        Ok(servers)
+    })
+}
+
+/// Where a server is in the list, or nothing for a new one. Fails if it is not as it was `before`.
+fn unchanged(servers: &[Server], id: &str, before: Option<&Server>) -> io::Result<Option<usize>> {
+    let place = servers.iter().position(|known| known.id == id);
+    if place.map(|place| &servers[place]) != before {
+        return Err(io::Error::other(
+            "it was changed or deleted in another window. Close this and open it again",
+        ));
+    }
+    Ok(place)
+}
+
+/// Whether `store` can work, to know before anything else is changed.
+pub fn check(server: &Server, before: Option<&Server>) -> io::Result<()> {
+    unchanged(&load()?, &server.id, before).map(drop)
+}
+
+/// Saves a new or changed server, and the `key` you pasted for it. If that fails, the old key stays.
+pub fn store(server: &Server, before: Option<&Server>, key: Option<&str>) -> io::Result<Vec<Server>> {
+    let key = key.and_then(|key| Some((key, server.key_file()?)));
+    let mut old_key = None;
+    let saved = update(|servers| {
+        let place = unchanged(servers, &server.id, before)?;
+        if let Some((key, path)) = &key {
+            old_key = Some(fs::read_to_string(path).ok());
+            save_key(path, key)?;
+        }
+        match place {
+            Some(place) => servers[place] = server.clone(),
+            None => servers.push(server.clone()),
+        }
+        Ok(())
+    });
+    if let (Err(_), Some(old), Some((_, path))) = (&saved, old_key, &key) {
+        let _ = match old {
+            Some(old) => save_key(path, &old),
+            None => fs::remove_file(path),
+        };
+    }
+    saved
 }
 
 fn parse(text: &str) -> Vec<Server> {
@@ -368,7 +416,11 @@ pub fn import(path: &Path) -> Result<(Vec<Server>, String), String> {
             }
             servers.push(server);
         }
-        update(|list| list.extend(servers.iter().cloned())).map(|_| servers)
+        update(|list| {
+            list.extend(servers.iter().cloned());
+            Ok(())
+        })
+        .map(|_| servers)
     };
     let added = match add() {
         Ok(added) => added,
@@ -628,18 +680,23 @@ fn socket_folder() -> PathBuf {
 }
 
 /// Removes folders of runs that ended without cleaning up, such as after a power cut.
-/// Only names that start with exactly `prefix`, a process id and `-`: Downloads is full of other things.
+/// Only names that are exactly `prefix`, a process id, `-` and a number as this app makes them.
 pub fn remove_left_over(base: &Path, prefix: &str) {
     for entry in fs::read_dir(base).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let pid = name.to_str().and_then(|name| name.strip_prefix(prefix)?.split('-').next()?.parse().ok());
-        // SAFETY: signal 0 is never sent. This only asks whether the program is there.
-        if pid.is_some_and(|pid: i32| pid > 0 && unsafe { libc::kill(pid, 0) } != 0)
-            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
+        let parts = name.to_str().and_then(|name| name.strip_prefix(prefix)?.split_once('-'));
+        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if parts.is_some_and(|(pid, number)| is_number(number) && is_gone(pid)) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Whether this is the process id of a program that has ended.
+pub fn is_gone(pid: &str) -> bool {
+    // SAFETY: signal 0 is never sent. This only asks whether the program is there.
+    pid.parse().is_ok_and(|pid: i32| pid > 0 && unsafe { libc::kill(pid, 0) } != 0)
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 pub fn remove_private_folder() {
@@ -919,13 +976,33 @@ mod tests {
     }
 
     #[test]
+    fn an_old_form_changes_nothing() {
+        let one = Server { id: "1".into(), host: "a".into(), ..Default::default() };
+        let other = Server { host: "b".into(), ..one.clone() };
+        let list = [one.clone()];
+        assert_eq!(unchanged(&list, "1", Some(&one)).unwrap(), Some(0));
+        assert_eq!(unchanged(&list, "2", None).unwrap(), None);
+        // Changed, deleted, or saved already.
+        assert!(unchanged(&list, "1", Some(&other)).is_err());
+        assert!(unchanged(&[], "1", Some(&one)).is_err());
+        assert!(unchanged(&list, "1", None).is_err());
+    }
+
+    #[test]
     fn left_over_folders() {
         let base = env::temp_dir().join(format!("byteshell-left-{}", std::process::id()));
         // No program has this number: it is above the highest one on a Mac and on Linux.
         let old = ".byteshell-99999999-1a";
         let own = format!(".byteshell-{}-1a", std::process::id());
         // The others could be your own.
-        let keep = [own.as_str(), "byteshell-99999999-main", ".byteshell-notes", "photos"];
+        let keep = [
+            own.as_str(),
+            "byteshell-99999999-main",
+            ".byteshell-notes",
+            ".byteshell-99999999",
+            ".byteshell-99999999-notes",
+            "photos",
+        ];
         for name in keep.iter().chain(&[old]) {
             fs::create_dir_all(base.join(name)).unwrap();
         }

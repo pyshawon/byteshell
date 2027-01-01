@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, Grid, Row};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::Handler;
 
@@ -15,6 +15,9 @@ use crate::session::Size;
 
 /// More than this takes too long, and would not fit in the history.
 const MOST_ROWS: usize = 6000;
+
+/// So many empty rows are kept in front of something new.
+const MOST_BLANK: i32 = 5;
 
 /// The end of what was there before the program started: the line you ran it with.
 #[derive(Clone)]
@@ -143,14 +146,63 @@ pub fn restore<T: EventListener>(screen: &mut Term<T>, before: Before, size: Siz
     *screen.grid_mut() = grid;
 }
 
+/// The program went on without writing everything again, or it has ended. What came since goes into the
+/// old text, at the same place.
+fn add<T: EventListener>(screen: &mut Term<T>, size: Size, before: Before, last: i32) {
+    let grid = screen.grid();
+    let (end, needs_wrap) = (grid.cursor.point, grid.cursor.input_needs_wrap);
+    let rows = (0..=last).filter(|&line| !is_blank(grid, line));
+    let mut new: Vec<(i32, Option<Row<Cell>>)> =
+        rows.map(|line| (line, Some(grid[Line(line)].clone()))).collect();
+    let is_same = new.is_empty();
+    new.push((end.line.0, None));
+    new.sort_by_key(|(line, _)| *line);
+    screen.resize(size);
+    let grid = screen.grid_mut();
+    *grid = before.grid;
+    if is_same {
+        return;
+    }
+    let mut top = before.above as i32 - grid.history_size() as i32;
+    let mut text_end = last_row(grid) - top;
+    let bottom = size.rows as i32 - 1;
+    let mut cursor = 0;
+    for (line, row) in new {
+        // To the program, the last row was far down. All the empty ones before it are of no use.
+        top -= (line - text_end - MOST_BLANK - 1).max(0);
+        text_end = text_end.max(line);
+        while line + top > bottom {
+            grid.scroll_up(&(Line(0)..Line(bottom + 1)), 1);
+            top -= 1;
+            cursor -= 1;
+        }
+        let Some(row) = row else {
+            cursor = line + top;
+            continue;
+        };
+        if line + top < -(grid.history_size() as i32) {
+            continue;
+        }
+        if row[Column(0)] != Cell::default() {
+            grid[Line(line + top)] = row;
+            continue;
+        }
+        // It may have written only a part of the row, such as a counter.
+        for column in (0..size.columns).map(Column).filter(|&column| row[column] != Cell::default()) {
+            grid[Line(line + top)][column] = row[column].clone();
+        }
+    }
+    grid.cursor.point = Point::new(Line(cursor.max(0)), end.column);
+    grid.cursor.input_needs_wrap = needs_wrap;
+}
+
 /// Goes back to the real size. What the program did not write again stays as it was.
 pub fn settle<T: EventListener>(screen: &mut Term<T>, size: Size, before: Before) {
-    let kept = match is_rewritten(screen, &before) {
-        true => kept(&before, screen.grid()),
-        false => None,
-    };
     let last = last_row(screen.grid()).max(0);
-    let Some((old, new)) = kept else {
+    if !is_rewritten(screen, &before) {
+        return add(screen, size, before, last);
+    }
+    let Some((old, new)) = kept(&before, screen.grid()) else {
         screen.resize(size);
         *screen.grid_mut() = before.grid;
         return;
@@ -413,7 +465,56 @@ mod tests {
         print(&mut screen, "\r* thinking");
         assert!(!is_rewritten(&screen, &before));
         settle(&mut screen, size(60, 30), before);
-        assert_eq!(all(&screen), old);
+        let now = all(&screen);
+        assert_eq!(now[..old.len() - 1], old[..old.len() - 1]);
+        assert_eq!(now.last().unwrap(), "* thinking");
+    }
+
+    /// Claude Code may end, or write its answer, without writing the rest again.
+    #[test]
+    fn keeps_what_came_without_the_rest() {
+        let (mut screen, start) = started("");
+        let old = all(&screen);
+        let (_, before) = stretch(&mut screen, size(60, 30), &start, 10_000).unwrap();
+        let new: Vec<String> = (0..40).map(|number| format!("answer {number}")).collect();
+        print(&mut screen, &format!("\n{}\n$ ", new[..35].join("\n")));
+        assert!(!is_rewritten(&screen, &before));
+        settle(&mut screen, size(60, 30), before);
+        print(&mut screen, "ls");
+        let wanted: Vec<String> = old.into_iter().chain(new[..35].to_vec()).chain(["$ ls".into()]).collect();
+        assert_eq!(all(&screen), wanted);
+    }
+
+    #[test]
+    fn the_cursor_stays_with_its_row() {
+        let (mut screen, start) = started("");
+        let (_, before) = stretch(&mut screen, size(60, 30), &start, 10_000).unwrap();
+        // A box to type in, with help below it.
+        let help: String = (0..20).map(|number| format!("\nhelp {number}")).collect();
+        print(&mut screen, &format!("\n> typing{help}\x1b[20A\x1b[9G"));
+        assert!(!is_rewritten(&screen, &before));
+        settle(&mut screen, size(60, 30), before);
+        print(&mut screen, "!");
+        assert!(all(&screen).contains(&"> typing!".to_string()));
+    }
+
+    #[test]
+    fn keeps_the_rest_of_a_row_and_no_endless_space() {
+        let (mut screen, start) = started("");
+        let old = all(&screen);
+        let (_, before) = stretch(&mut screen, size(60, 30), &start, 10_000).unwrap();
+        // A counter in the middle of the row, and something in the last row of a very tall window.
+        print(&mut screen, "\x1b[9G13\x1b[999;1Hbottom");
+        assert!(!is_rewritten(&screen, &before));
+        settle(&mut screen, size(60, 30), before);
+        let now = all(&screen);
+        assert_eq!(now[..old.len() - 1], old[..old.len() - 1]);
+        let row = &now[old.len() - 1];
+        assert!(row.starts_with(&old.last().unwrap()[..8]) && &row[8..10] == "13", "{row}");
+        assert_eq!(now[old.len()..], ["bottom"]);
+        let cursor = screen.grid().cursor.point.line;
+        assert_eq!(screen.grid()[cursor][Column(0)].c, 'b');
+        assert!(!is_blank(screen.grid(), cursor.0 - MOST_BLANK - 1));
     }
 
     #[test]

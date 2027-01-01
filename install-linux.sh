@@ -118,11 +118,6 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 bin="$HOME/.local/bin"
 icons="$data/icons/hicolor"
 mkdir -p "$bin" "$data/applications" "$icons/scalable/apps" "$icons/256x256/apps" "$icons/128x128/apps"
-# Swapped in when it is complete: the old one may be running, and a full disk must not leave half of one.
-trap 'rm -f "$bin/.byteshell.new"' EXIT
-cp "$program" "$bin/.byteshell.new"
-chmod 755 "$bin/.byteshell.new"
-mv -f "$bin/.byteshell.new" "$bin/byteshell"
 cp assets/icon.svg "$icons/scalable/apps/byteshell.svg"
 cp assets/icon-256.png "$icons/256x256/apps/byteshell.png"
 cp assets/icon-128.png "$icons/128x128/apps/byteshell.png"
@@ -138,9 +133,15 @@ Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;ssh;
 StartupWMClass=byteshell
 DESKTOP
+# The app itself comes last, so a failure before this leaves the old version as it was.
+# Swapped in when it is complete: the old one may be running, and a full disk must not leave half of one.
+trap 'rm -f "$bin/.byteshell.new"' EXIT
+cp "$program" "$bin/.byteshell.new"
+chmod 755 "$bin/.byteshell.new"
+mv -f "$bin/.byteshell.new" "$bin/byteshell"
 # These only make the icon appear sooner.
 update-desktop-database "$data/applications" 2>/dev/null || true
-touch "$icons"
+touch "$icons" 2>/dev/null || true
 # Only if there is one already: a new one would hide icons that other apps add later.
 if [ -e "$icons/icon-theme.cache" ]; then
   gtk-update-icon-cache -t "$icons" 2>/dev/null || true

@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use gpui::{App, Bounds, Global, Pixels, Task, point, px, size};
@@ -115,26 +115,31 @@ pub fn load(cx: &App) -> Vec<SavedWindow> {
     let mut windows = take_handed().unwrap_or_default();
     // Those of one that has ended meanwhile come back too, or the next save would lose them.
     if is_first && cx.global::<Look>().config.reopen_tabs {
-        let text = path().and_then(|path| fs::read_to_string(path).ok());
-        windows.extend(text.map(|text| read(&text)).unwrap_or_default());
+        match path().map(fs::read) {
+            // One damaged letter is no reason to lose all the others.
+            Some(Ok(text)) => windows.extend(read(&String::from_utf8_lossy(&text))),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                *PROBLEM.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+                UNREADABLE.store(true, Ordering::Relaxed);
+            }
+            _ => {}
+        }
     }
     windows
 }
 
 /// Gives the tabs of this window to the app that starts next, if the file is that of another one that
-/// runs. The next one gets this as its arguments.
-pub fn hand_over(own: SavedWindow, cx: &mut App) -> Vec<OsString> {
-    if is_first() || !cx.global::<Look>().config.reopen_tabs {
-        return Vec::new();
+/// runs or could not be read. The next one gets this as its arguments.
+pub fn hand_over(own: SavedWindow, cx: &mut App) -> io::Result<Vec<OsString>> {
+    let is_saved = is_first() && !UNREADABLE.load(Ordering::Relaxed);
+    if is_saved || !cx.global::<Look>().config.reopen_tabs {
+        return Ok(Vec::new());
     }
     let windows = all(Some(own), cx);
     let id = std::process::id();
-    let written = handed(id).map(|path| config::replace(&path, &write(&windows)));
-    if written.is_some_and(|written| written.is_ok()) {
-        vec![HANDED.into(), id.to_string().into()]
-    } else {
-        Vec::new()
-    }
+    let path = handed(id).ok_or_else(|| io::Error::other("no home folder"))?;
+    config::replace(&path, &write(&windows))?;
+    Ok(vec![HANDED.into(), id.to_string().into()])
 }
 
 const HANDED: &str = "--tabs-from";
@@ -144,14 +149,22 @@ fn handed(id: u32) -> Option<PathBuf> {
 }
 
 fn take_handed() -> Option<Vec<SavedWindow>> {
-    let mut arguments = std::env::args().skip_while(|argument| argument != HANDED).skip(1);
-    let path = handed(arguments.next()?.parse().ok()?)?;
+    let mut arguments = std::env::args_os().skip_while(|argument| argument != HANDED).skip(1);
+    let path = handed(arguments.next()?.to_str()?.parse().ok()?)?;
     let text = fs::read_to_string(&path).ok()?;
     let _ = fs::remove_file(path);
     Some(read(&text))
 }
 
 static HELD: AtomicBool = AtomicBool::new(false);
+/// The file is there but could not be read, so it is not written over.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why the tabs could not be read, if so. Said only once.
+pub fn problem() -> Option<String> {
+    PROBLEM.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
 
 /// Keeps the file as it is until a shell works: this one did not start, and that is no reason to
 /// forget the tabs.
@@ -181,7 +194,7 @@ fn all(own: Option<SavedWindow>, cx: &mut App) -> Vec<SavedWindow> {
 
 /// Saves them all.
 pub fn save(own: Option<SavedWindow>, cx: &mut App) {
-    if !is_first() {
+    if !is_first() || UNREADABLE.load(Ordering::Relaxed) {
         return;
     }
     let windows = all(own, cx);

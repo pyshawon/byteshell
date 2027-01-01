@@ -31,6 +31,12 @@ pub fn find<T>(screen: &Term<T>, at: Point) -> Vec<Found> {
     find_all(screen, at).unwrap_or_default()
 }
 
+/// Spaces without width and marks for the direction of text. They come along when text is copied, and
+/// are never meant as a part of a name.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 fn find_all<T>(screen: &Term<T>, at: Point) -> Option<Vec<Found>> {
     let grid = screen.grid();
     let last = Column(screen.columns() - 1);
@@ -83,14 +89,20 @@ fn find_all<T>(screen: &Term<T>, at: Point) -> Option<Vec<Found>> {
         return Some(vec![Found { target, start: cells[start].0, end: cells[end].0, is_hidden }]);
     }
 
-    let text: Vec<char> = cells.iter().map(|(_, cell)| cell.c).collect();
+    // An accent can be a letter of its own in the same cell.
+    let letters = |(index, (_, cell)): (usize, &(Point, &alacritty_terminal::term::cell::Cell))| {
+        let more = cell.zerowidth().unwrap_or_default().iter().copied().filter(|&c| !is_invisible(c));
+        std::iter::once(cell.c).chain(more).map(|c| (index, c)).collect::<Vec<_>>()
+    };
+    let (places, text): (Vec<usize>, Vec<char>) = cells.iter().enumerate().flat_map(letters).unzip();
+    let here = places.partition_point(|&place| place < here);
     let whole = in_text(&text, here)?;
     let inner = inside(&text, here, &whole);
     let found = [Some(whole), inner].into_iter().flatten();
     let found = found.map(|(start, end, target)| Found {
         target,
-        start: cells[start].0,
-        end: cells[end].0,
+        start: cells[places[start]].0,
+        end: cells[places[end]].0,
         is_hidden: false,
     });
     Some(found.collect())
@@ -343,6 +355,16 @@ mod tests {
         assert_eq!(find(&screen, point(2, 5)).remove(0).target, Target::Path("/a b".into()));
         assert!(find(&screen, point(2, 8)).is_empty());
         assert!(find(&screen, point(9, 0)).is_empty());
+        // An accent of its own belongs to the name.
+        parser.advance(&mut screen, b"\r\n./Cafe\xcc\x81.txt (./b.txt)");
+        let accent = find(&screen, point(3, 3)).remove(0);
+        assert_eq!(accent.target, Target::Path("./Cafe\u{301}.txt".into()));
+        assert_eq!((accent.start, accent.end), (point(3, 0), point(3, 9)));
+        let after = find(&screen, point(3, 14));
+        let after = after.iter().find(|found| found.target == Target::Path("./b.txt".into())).unwrap();
+        assert_eq!((after.start, after.end), (point(3, 12), point(3, 18)));
+        parser.advance(&mut screen, "\r\n./c.txt\u{200e} \u{200b}".as_bytes());
+        assert_eq!(find(&screen, point(4, 2)).remove(0).target, Target::Path("./c.txt".into()));
         // The end of an address can be made to look like another one.
         let sly = |shown: &str, address: &str| {
             let mut screen =

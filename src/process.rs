@@ -45,7 +45,13 @@ pub fn job(shell: u32, helpers: &[u32]) -> Option<String> {
     jobs(shell).into_iter().filter(|pid| !helpers.contains(pid)).find_map(name)
 }
 
-fn name(pid: u32) -> Option<String> {
+/// What took the place of the shell, as after `exec vim`. Another shell does not count.
+pub fn replaced(shell: u32, before: &str) -> Option<String> {
+    const SHELLS: [&str; 9] = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "nu", "xonsh"];
+    name(shell).filter(|now| now != before && !SHELLS.contains(&now.as_str()))
+}
+
+pub fn name(pid: u32) -> Option<String> {
     match arguments(pid) {
         Some(args) => label(&args),
         None => short_name(pid),
