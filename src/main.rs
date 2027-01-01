@@ -27,7 +27,7 @@ mod updates;
 mod view;
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -98,6 +98,10 @@ struct Workspace {
     /// How often another terminal has come to the front.
     moves: usize,
     tabs_scroll: ScrollHandle,
+    /// When a tab was last moved by dragging it.
+    dragged: Instant,
+    /// Moves it on while the mouse is held past the edge of the list.
+    pulling: Option<gpui::Task<()>>,
     folded: bool,
     /// A question is on screen, so a second one must not open over it.
     asking: bool,
@@ -147,6 +151,8 @@ impl Workspace {
             splitting: false,
             moves: 0,
             tabs_scroll: ScrollHandle::new(),
+            dragged: Instant::now(),
+            pulling: None,
             folded: false,
             asking: false,
             settings: None,
@@ -230,6 +236,10 @@ impl Workspace {
         cx.notify();
     }
 
+    fn is_renaming(&self, index: usize) -> bool {
+        self.renaming.as_ref().is_some_and(|rename| self.tabs[index].has(&rename.tab))
+    }
+
     fn finish_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.take() else { return };
         let name = rename.field.read(cx).value();
@@ -257,7 +267,7 @@ impl Workspace {
     fn look_at_active(&mut self, cx: &mut Context<Self>) {
         for view in self.tabs.get(self.active).into_iter().flat_map(Tab::views) {
             view.update(cx, |view, cx| {
-                view.seen();
+                view.seen(cx);
                 // The branch may have been changed by another app.
                 view.check_soon(cx);
             });
@@ -507,6 +517,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(ui(2.))
+                    .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                        let tab = event.drag(cx).0.clone();
+                        this.drag_tab(&tab, event.event.position.y, cx);
+                    }))
                     .children(tabs),
             )
             .children(if self.folded { None } else { self.update_note(cx) })
@@ -830,6 +844,8 @@ impl Workspace {
         let initial = name.trim_start_matches(['~', '/', '.']).chars().next().or(name.chars().next());
         let (clicked, menu_for, closed) =
             (tab.pane.view.clone(), tab.pane.view.clone(), tab.pane.view.clone());
+        let (dragged, pressed) = (DraggedTab(tab.pane.view.clone()), tab.pane.view.clone());
+        let workspace = cx.weak_entity();
 
         div()
             .id(("tab", index))
@@ -845,12 +861,40 @@ impl Workspace {
             .cursor_pointer()
             .when(is_active, |tab| tab.bg(highlight))
             .hover(move |style| style.bg(highlight))
+            // Not while you select text in its name.
+            .when(renaming.is_none(), |tab| {
+                tab.on_drag(dragged, move |dragged, _, window, cx| {
+                    // A click with a hand that is not quite still is a drag too, and must select it.
+                    let _ = workspace.update(cx, |this, cx| {
+                        // The second press may have opened its name just now, which this would close.
+                        if let Some(index) = this.place_of(&dragged.0)
+                            && !this.is_renaming(index)
+                        {
+                            this.select(index, window, cx);
+                        }
+                    });
+                    // The tab itself moves, so there is nothing to show at the mouse.
+                    cx.new(|_| gpui::Empty)
+                })
+                // As soon as it is pressed, because a hand that moves a little makes it a drag.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if event.click_count == 2
+                            && let Some(index) = this.place_of(&pressed)
+                        {
+                            this.start_rename(index, window, cx);
+                        }
+                    }),
+                )
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // Another tab may have closed since this was drawn.
                 let Some(index) = this.place_of(&clicked) else { return };
-                if event.click_count() == 2 {
-                    this.start_rename(index, window, cx);
-                } else {
+                // The second one has opened the name already.
+                // A Mac may count none when it is let go, so what counts is how it was pressed.
+                let is_second = matches!(event, ClickEvent::Mouse(click) if click.down.click_count == 2);
+                if !is_second {
                     this.select(index, window, cx);
                 }
             }))
@@ -928,6 +972,8 @@ impl Workspace {
                         .when(!is_active, |close| close.invisible())
                         .group_hover("tab", |style| style.visible())
                         .hover(move |style| style.bg(ink.opacity(0.1)))
+                        // Pressing it does not drag the tab.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             if let Some(index) = this.place_of(&closed) {
@@ -937,6 +983,40 @@ impl Workspace {
                         .child(icon(icons::CLOSE, ui(15.), dim)),
                 )
             })
+    }
+
+    /// Moves a tab to where the mouse is in the list.
+    fn drag_tab(&mut self, tab: &Entity<TerminalView>, mouse: Pixels, cx: &mut Context<Self>) {
+        // It may be a tab of another window, or have closed meanwhile.
+        let Some(from) = self.place_of(tab).filter(|index| !self.is_renaming(*index)) else { return };
+        let list = self.tabs_scroll.bounds();
+        // Linux says nothing while the mouse is still.
+        self.pulling = (mouse < list.top() || mouse > list.bottom()).then(|| {
+            let tab = tab.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(STEP).await;
+                let _ = this.update(cx, |this, cx| {
+                    if cx.has_active_drag() {
+                        this.drag_tab(&tab, mouse, cx);
+                    }
+                });
+            })
+        });
+        let inside = mouse.clamp(list.top(), list.bottom()) - self.tabs_scroll.offset().y;
+        let places = (0..self.tabs.len()).filter_map(|index| self.tabs_scroll.bounds_for_item(index));
+        let mut to = new_place(from, inside, places.map(|place| (place.top(), place.bottom())));
+        // Past the edge it goes on to those out of view, but slowly enough to stop where you want.
+        if to == from && self.dragged.elapsed() >= STEP {
+            if mouse < list.top() {
+                to = from.saturating_sub(1);
+            } else if mouse > list.bottom() {
+                to = (from + 1).min(self.tabs.len() - 1);
+            }
+        }
+        if to != from {
+            self.dragged = Instant::now();
+            self.move_tab(from, to, cx);
+        }
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1112,12 +1192,15 @@ fn side_name(view: &TerminalView) -> String {
     }
 }
 
+/// A program has stopped working. It may be done or have a question, which cannot be seen from here.
+const YOUR_TURN: &str = "Your turn";
+
 /// A tab's name and the smaller line under it, which is empty if there is nothing to add.
 fn describe(view: &TerminalView) -> (String, String) {
     if let Some(server) = &view.server {
         let detail = match () {
             _ if view.lost => "Not connected".into(),
-            _ if view.waiting => "Waiting for you".into(),
+            _ if view.waiting => YOUR_TURN.into(),
             _ => server.address(),
         };
         return (view.name.clone().unwrap_or_else(|| server.name.clone()), detail);
@@ -1132,7 +1215,7 @@ fn describe(view: &TerminalView) -> (String, String) {
     if let Some(name) = &view.name {
         let detail = match &view.info.program {
             Some(program) if !view.waiting => format!("{program} in {folder}"),
-            Some(_) => "Waiting for you".into(),
+            Some(_) => YOUR_TURN.into(),
             None if view.waiting => "Finished".into(),
             None if is_home => String::new(),
             None => folder,
@@ -1142,12 +1225,28 @@ fn describe(view: &TerminalView) -> (String, String) {
     // Your home folder says nothing about what a tab is for.
     let folder = if is_home { "New terminal".into() } else { folder };
     match &view.info.program {
-        Some(program) if view.waiting => (program.clone(), "Waiting for you".into()),
+        Some(program) if view.waiting => (program.clone(), YOUR_TURN.into()),
         Some(program) => (program.clone(), format!("Running in {}", path.rsplit('/').next().unwrap_or("/"))),
         None if view.waiting => (folder, "Finished".into()),
         // The header has the whole path.
         None => (folder, String::new()),
     }
+}
+
+/// How long a tab that is dragged past the edge of the list stays in each place.
+const STEP: Duration = Duration::from_millis(150);
+
+/// A tab on its way to another place in the list, by one of its terminals.
+struct DraggedTab(Entity<TerminalView>);
+
+/// Where a tab goes: the last place that the mouse is well inside of. A click near the edge that slips
+/// a little moves nothing.
+fn new_place(from: usize, mouse: Pixels, places: impl Iterator<Item = (Pixels, Pixels)>) -> usize {
+    places.enumerate().fold(from, |to, (index, (top, bottom))| match (bottom - top) / 3. {
+        edge if index < to && mouse < bottom - edge => index,
+        edge if index > from && mouse >= top + edge => index,
+        _ => to,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1554,5 +1653,14 @@ mod tests {
         assert_eq!(shorten("CE-1514-dark-web-rebuild", 24), "CE-1514-dark-web-rebuild");
         assert_eq!(shorten("CE-1514-dark-web-rebuilds", 24), "CE-1514-dark-web-rebuild…");
         assert_eq!(shorten("größe", 3), "grö…");
+    }
+
+    #[test]
+    fn a_dragged_tab_goes_where_the_mouse_is() {
+        let places = || (0..4).map(|index| (px(index as f32 * 46.), px(index as f32 * 46. + 44.)));
+        let to = |from, mouse| new_place(from, px(mouse), places());
+        assert_eq!((to(1, 60.), to(1, 10.), to(1, 110.), to(1, 160.)), (1, 0, 2, 3));
+        // Near an edge it stays, and past the ends it is the first or the last.
+        assert_eq!((to(1, 97.), to(1, 40.), to(3, -50.), to(0, 900.)), (1, 1, 0, 3));
     }
 }

@@ -37,6 +37,7 @@ use crate::servers::{Login, Server};
 use crate::session::{Events, Session, Size};
 use crate::settings::button;
 use crate::suggest::{self, History, Message, Sent, Typed};
+use crate::tabs;
 use crate::theme::{self, Theme, hsla};
 
 /// What every tab shares. Changing it redraws the window.
@@ -99,6 +100,9 @@ const LINK_BOX: Pixels = px(32.);
 /// everything again.
 const REST: Duration = Duration::from_millis(120);
 
+/// Claude Code often stops for a moment and goes on by itself.
+const PAUSE: Duration = Duration::from_secs(3);
+
 /// What takes less than this is over before you turn to something else.
 const LONG: Duration = Duration::from_secs(10);
 
@@ -125,6 +129,10 @@ pub struct TerminalView {
     pub name: Option<String>,
     /// The program finished or rang the bell while you were looking elsewhere.
     pub waiting: bool,
+    /// A notification about it is there.
+    pub shown: bool,
+    /// It has stopped working just now, and may go on.
+    stopping: Option<Task<()>>,
     /// You were told so by a notification.
     pub told: bool,
     /// Since when a program has been in front.
@@ -329,6 +337,8 @@ impl TerminalView {
                 ended_badly: false,
                 name: None,
                 waiting: false,
+                shown: false,
+                stopping: None,
                 told: false,
                 since: None,
                 working: false,
@@ -411,13 +421,28 @@ impl TerminalView {
                 let busy = is_busy(&title);
                 // The next time that it is done is news again.
                 self.told &= !busy;
-                if std::mem::replace(&mut self.working, busy) && !busy {
-                    self.wait(true, cx);
+                let was_busy = std::mem::replace(&mut self.working, busy);
+                if busy {
+                    self.stopping = None;
+                    // It went on by itself, as after something in the background.
+                    if !was_busy && (self.waiting || self.shown) {
+                        self.seen(cx);
+                        cx.emit(TabEvent::Changed);
+                    }
+                } else if was_busy {
+                    self.stopping = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PAUSE).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.wait(Some("is done, or has a question"), cx);
+                        });
+                    }));
+                    // If this tab is in view, you have seen it, and the window says so now.
+                    cx.emit(TabEvent::Changed);
                 }
             }
-            Event::ResetTitle => self.working = false,
+            Event::ResetTitle => (self.working, self.stopping) = (false, None),
             Event::Bell => {
-                self.wait(true, cx);
+                self.wait(Some("rang for you"), cx);
             }
             Event::PtyWrite(text) => self.session.write(text.into_bytes()),
             Event::ColorRequest(index, reply) => {
@@ -436,7 +461,7 @@ impl TerminalView {
             }
             Event::Exit if self.lost => {
                 self.session.hang_up();
-                self.working = false;
+                (self.working, self.stopping) = (false, None);
                 cx.emit(TabEvent::Changed);
                 cx.notify();
             }
@@ -446,20 +471,20 @@ impl TerminalView {
         }
     }
 
-    /// You have seen what it was waiting with.
-    pub fn seen(&mut self) {
-        (self.waiting, self.told) = (false, false);
+    /// You have seen what it was waiting with, or that is over.
+    pub fn seen(&mut self, cx: &mut Context<Self>) {
+        (self.waiting, self.told, self.stopping) = (false, false, None);
+        if std::mem::take(&mut self.shown) {
+            tabs::take_back(cx);
+        }
     }
 
-    /// Shows that this terminal waits for you, and says so once if it should `tell` you.
-    fn wait(&mut self, tell: bool, cx: &mut Context<Self>) {
+    /// Shows that this terminal waits for you, and says once what it `did`.
+    fn wait(&mut self, did: Option<&str>, cx: &mut Context<Self>) {
         self.waiting = true;
-        if tell && !self.told {
+        if let Some(did) = did.filter(|_| !self.told) {
             let who = self.server.as_ref().map(|server| &server.name).or(self.info.program.as_ref());
-            cx.emit(TabEvent::Wants(match who {
-                Some(who) => format!("{who} is waiting for you"),
-                None => "Waiting for you".into(),
-            }));
+            cx.emit(TabEvent::Wants(format!("{} {did}", who.map_or("The terminal", |who| who))));
         }
         // If this tab is in view, the window clears it again.
         cx.emit(TabEvent::Changed);
@@ -490,14 +515,15 @@ impl TerminalView {
                 this.checking = false;
                 if info != this.info {
                     if info.program != this.info.program {
-                        this.working = false;
-                        this.seen();
+                        // A notification stays: it may be that one that has just rung.
+                        (this.waiting, this.told) = (false, false);
+                        (this.working, this.stopping) = (false, None);
                     }
                     let ended = this.info.program.take().filter(|_| info.program.is_none());
                     this.info = info;
                     if let Some(ended) = ended {
                         let took = this.since.take().map_or(Duration::ZERO, |since| since.elapsed());
-                        this.wait(false, cx);
+                        this.wait(None, cx);
                         if took > LONG {
                             cx.emit(TabEvent::Wants(format!("{ended} has finished")));
                         }
@@ -530,8 +556,9 @@ impl TerminalView {
         self.sent.add(&bytes);
         self.session.screen.lock().selection = None;
         self.session.write(bytes);
-        self.told = false;
-        if std::mem::take(&mut self.waiting) {
+        let was_waiting = self.waiting;
+        self.seen(cx);
+        if was_waiting {
             cx.emit(TabEvent::Changed);
         }
         if run || self.kept(cx).is_none() {

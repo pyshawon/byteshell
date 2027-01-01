@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, Context, Entity, Subscription, SystemNotification, Window};
+use gpui::{App, Context, Entity, EntityId, Subscription, SystemNotification, Window};
 
 use crate::files::Files;
 use crate::saved::{self, SavedTab, SavedWindow};
@@ -217,14 +217,14 @@ impl Workspace {
                 }
                 TabEvent::Changed => {
                     if index == this.active && window.is_window_active() {
-                        view.update(cx, |view, _| view.seen());
+                        view.update(cx, |view, cx| view.seen(cx));
                     }
                     cx.notify();
                 }
                 TabEvent::Wants(what) => {
                     let name = this.tabs[index].name(cx);
                     if notify(view, name, what.clone(), cx) {
-                        view.update(cx, |view, _| view.told = true);
+                        view.update(cx, |view, _| (view.told, view.shown) = (true, true));
                     }
                 }
             }
@@ -245,6 +245,8 @@ impl Workspace {
     fn remove_pane(&mut self, view: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.place_of(view) else { return };
         let had_keyboard = view.read(cx).focus.contains_focused(window, cx);
+        // A notification about it would lead nowhere.
+        view.update(cx, |view, cx| view.seen(cx));
         // A menu that is open may be about it.
         self.menu = None;
         let tab = &mut self.tabs[index];
@@ -260,6 +262,16 @@ impl Workspace {
         if had_keyboard {
             self.focus_terminal(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Puts a tab in another place. The same one stays in front.
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let front = self.active_view().cloned();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = front.and_then(|view| self.place_of(&view)).unwrap_or(self.active);
+        self.tabs_scroll.scroll_to_item(to);
         cx.notify();
     }
 
@@ -388,7 +400,7 @@ fn notify(view: &Entity<TerminalView>, title: String, body: String, cx: &mut App
         for window in workspaces(cx) {
             let found = window.update(cx, |this, window, cx| {
                 let mut views = this.tabs.iter().flat_map(Tab::views);
-                let view = views.find(|view| tag(view) == response.tag.as_ref()).cloned();
+                let view = views.find(|view| tag(view.entity_id()) == response.tag.as_ref()).cloned();
                 drop(views);
                 let Some(view) = view else {
                     return false;
@@ -406,12 +418,21 @@ fn notify(view: &Entity<TerminalView>, title: String, body: String, cx: &mut App
             }
         }
     });
-    let notification =
-        SystemNotification { tag: tag(view).into(), title: title.into(), body: body.into(), actions: vec![] };
+    let notification = SystemNotification {
+        tag: tag(view.entity_id()).into(),
+        title: title.into(),
+        body: body.into(),
+        actions: vec![],
+    };
     cx.show_system_notification(notification);
     true
 }
 
-fn tag(view: &Entity<TerminalView>) -> String {
-    format!("byteshell-{}-{}", std::process::id(), view.entity_id())
+/// Takes away the notification about this terminal.
+pub fn take_back(cx: &mut Context<TerminalView>) {
+    cx.dismiss_system_notification(&tag(cx.entity_id())).detach();
+}
+
+fn tag(view: EntityId) -> String {
+    format!("byteshell-{}-{view}", std::process::id())
 }

@@ -414,7 +414,7 @@ impl Workspace {
             ))
             .child(setting(
                 "Tell me when it is done",
-                "While you are in another app: a command of over 10 seconds, or Claude Code waiting for you.",
+                "While you are in another app: a command of over 10 seconds, or Claude Code that is done or has a question.",
                 self.switch("notify", config.notifies(), cx),
                 theme,
             ))
@@ -683,6 +683,7 @@ fn shortcuts(theme: Theme) -> AnyElement {
                 ("Close tab, or one side of it", pick("⌘W", "Ctrl+Shift+W")),
                 ("Split view, or go to the other side", pick("⌘D", "Ctrl+Shift+D")),
                 ("Rename tab", pick("⌘R, or double-click", "Ctrl+Shift+R, or double-click")),
+                ("Move tab", "Drag it up or down"),
                 ("Go to tab 1 to 8, or the last", pick("⌘1 to ⌘8, ⌘9", "Alt+1 to Alt+8, Alt+9")),
                 ("Next and previous tab", pick("⌃Tab, ⌃⇧Tab", "Ctrl+Tab, Ctrl+Shift+Tab")),
             ],

@@ -100,6 +100,7 @@ app first.
 | Split view, or go to the other side | Cmd+D | Ctrl+Shift+D |
 | Find | Cmd+F | Ctrl+Shift+F |
 | Rename the tab | Cmd+R, or double-click it | Ctrl+Shift+R, or double-click it |
+| Move a tab | Drag it up or down | the same |
 | Go to a tab (9 is the last) | Cmd+1..9 | Alt+1..9 |
 | Next, previous tab | Ctrl+Tab, Ctrl+Shift+Tab | the same |
 | Copy, paste | Cmd+C, Cmd+V | Ctrl+Shift+C, Ctrl+Shift+V |
@@ -124,7 +125,8 @@ The next start has the same tabs again, with their names and folders. What ran i
 again, and neither are connections to servers. You can turn this off in the settings.
 
 While you are in another app, a notification tells you that a command of more than 10 seconds has
-finished, or that a program such as Claude Code waits for you. A click on it takes you to that tab; some
+finished, or that a program such as Claude Code is done or has a question. On a Mac it goes away again
+once you have looked, or when the program goes on by itself. A click on it takes you to that tab; some
 Linux desktops only mark the window instead of bringing it to the front. On a Mac, Byteshell asks first if
 you want this, and then the Mac asks once if it may. You can change it in the settings.
 
